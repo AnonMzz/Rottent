@@ -3,11 +3,15 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
+
+	openvpn "github.com/n0madic/go-openvpn"
 )
 
 func TestNoFallbackTransport(t *testing.T) {
@@ -51,5 +55,43 @@ func TestPeerCounters(t *testing.T) {
 	down, up := (counter{100, 10, now}).rates(counter{400, 60, now.Add(500 * time.Millisecond)})
 	if down != 600 || up != 100 {
 		t.Fatal(down, up)
+	}
+}
+
+// Exercise the OS datagram path on Windows itself. The rest of the application
+// only gets sockets on the in-process network stack.
+func TestOpenVPNUDPTransport(t *testing.T) {
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client, err := net.DialUDP("udp4", nil, server.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := openvpn.NewDatagramTransport(client)
+	defer transport.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := server.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("loopback-test")
+	if err := transport.WritePacket(ctx, payload); err != nil {
+		t.Fatal(err)
+	}
+	var packet [128]byte
+	n, source, err := server.ReadFromUDP(packet[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.WriteToUDP(packet[:n], source); err != nil {
+		t.Fatal(err)
+	}
+	response, err := transport.ReadPacket(ctx)
+	if err != nil || !bytes.Equal(payload, response) {
+		t.Fatal("UDP round trip failed", err)
 	}
 }
