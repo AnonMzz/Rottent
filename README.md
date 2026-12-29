@@ -15,12 +15,12 @@ Sur Windows, le moteur OpenVPN fonctionne dans le processus auxiliaire sans pilo
 
 ## Mises à jour
 
-**Depuis la v0.4.5 ou une version antérieure**, installe la v0.4.6 une première fois à la main. Quitte Rottent et remplace le dossier Windows complet ou l’application Mac. Choisis un emplacement où ton compte peut écrire.
+**Depuis la v0.4.5 ou une version antérieure**, installe la [dernière version](https://github.com/AnonMzz/Rottent/releases/latest) une première fois à la main. Quitte Rottent et remplace le dossier Windows complet ou l’application Mac. Choisis un emplacement où ton compte peut écrire.
 
-Dans **Mises à jour**, deux options sont indépendantes.
+À partir de la v0.4.7, les deux options de **Mises à jour** sont activées par défaut pour les nouvelles installations. Rottent conserve les réglages déjà enregistrés. Si tu utilises la v0.4.6, active **Téléchargement automatique** une fois pour recevoir cette version et les suivantes.
 
-- **Téléchargement automatique** vérifie la [dernière version stable sur GitHub](https://github.com/AnonMzz/Rottent/releases/latest) dès que la session réseau est prête, puis toutes les 24 h. Cette option est désactivée par défaut. **Vérifier et télécharger** lance une recherche ponctuelle.
-- **Installer à la fermeture** est activé par défaut. Une fois le ZIP vérifié, quitte normalement Rottent. L’installateur attend la fin du processus, vérifie à nouveau le SHA-256 du ZIP et prépare les fichiers sur le disque de l’application. Un test de démarrage vérifie la version et charge les composants graphiques et vidéo sans ouvrir de fenêtre ni relancer les transferts. Rottent reste fermé. Si tu désactives cette option, tu peux récupérer le ZIP dans **Terminés** et l’installer à la main.
+- **Téléchargement automatique** vérifie la [dernière version stable sur GitHub](https://github.com/AnonMzz/Rottent/releases/latest) dès que la session réseau est prête, puis toutes les 24 h. Rottent télécharge la nouvelle version en arrière-plan si une mise à jour est disponible. **Vérifier et télécharger** lance une recherche ponctuelle.
+- **Installer à la fermeture** lance l’installation du ZIP vérifié quand tu quittes normalement Rottent. L’installateur attend la fin du processus, vérifie à nouveau le SHA-256 du ZIP et prépare les fichiers sur le disque de l’application. Un test de démarrage vérifie la version et charge les composants graphiques et vidéo sans ouvrir de fenêtre ni relancer les transferts. Rottent reste fermé. Si tu désactives cette option, tu peux récupérer le ZIP dans **Terminés** et l’installer à la main.
 
 Si le remplacement ou le test de démarrage échoue, l’installateur tente de restaurer la version précédente. Au lancement suivant, Rottent indique le résultat et évite de réinstaller en boucle la même version. Corrige le problème puis clique sur **Vérifier et télécharger** pour réessayer. Garde assez de place pour le ZIP et une copie de l’application. L’installateur ne demande pas les droits administrateur. Les réglages, les téléchargements et les autres fichiers du dossier portable restent en place.
 

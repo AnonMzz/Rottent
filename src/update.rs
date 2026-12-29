@@ -25,7 +25,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            automatic: false,
+            automatic: true,
             install_on_quit: true,
             archive: None,
             digest: None,
@@ -250,6 +250,19 @@ mod tests {
     use std::sync::mpsc;
 
     #[test]
+    fn missing_update_preferences_default_to_automatic_but_saved_choices_win() {
+        for json in [r#"{"items":[]}"#, r#"{"items":[],"updates":{}}"#] {
+            let library: crate::model::Library = serde_json::from_str(json).unwrap();
+            assert!(library.updates.automatic && library.updates.install_on_quit);
+        }
+        let previous: super::Settings = serde_json::from_str(r#"{"automatic":false}"#).unwrap();
+        assert!(!previous.automatic && previous.install_on_quit);
+        let manual_install: super::Settings =
+            serde_json::from_str(r#"{"install_on_quit":false}"#).unwrap();
+        assert!(manual_install.automatic && !manual_install.install_on_quit);
+    }
+
+    #[test]
     fn only_a_newer_stable_build_is_eligible() {
         for v in [
             "0.4.5",
@@ -301,7 +314,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn checks_use_the_tunnel_once_and_leave_a_verified_zip_for_the_user(cx: &mut TestAppContext) {
+    fn updates_download_by_default_and_can_be_disabled(cx: &mut TestAppContext) {
         let home = tempfile::tempdir().unwrap();
         let (store, library) = Store::open(home.path()).unwrap();
         cx.update(gpui_component::init);
@@ -313,12 +326,6 @@ mod tests {
         });
         let desk = handle.unwrap();
         cx.run_until_parked();
-        for id in ["updates", "auto-update"] {
-            let center = cx.debug_bounds(id).unwrap().center();
-            cx.simulate_mouse_move(center, None, Modifiers::default());
-            cx.simulate_click(center, Modifiers::default());
-            cx.run_until_parked();
-        }
         cx.update(|_, cx| {
             desk.update(cx, |d, cx| {
                 assert!(d.library.updates.automatic);
@@ -367,6 +374,27 @@ mod tests {
                 d.clear_engine();
                 assert!(!d.updates.busy());
             })
+        });
+        for id in ["updates", "auto-update"] {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.simulate_click(center, Modifiers::default());
+            cx.run_until_parked();
+        }
+        cx.update(|_, cx| {
+            desk.update(cx, |d, cx| {
+                let saved: crate::model::Library = d
+                    .folder
+                    .read_private("library.json", 8192)
+                    .unwrap()
+                    .unwrap();
+                assert!(!saved.updates.automatic);
+                let (commands, rx) = mpsc::channel();
+                let (_tx, events) = mpsc::channel();
+                d.engine = Some(Engine::mock(commands, events, true));
+                d.poll_at(Instant::now() + DAY + DAY, cx);
+                assert!(!d.updates.busy() && rx.try_recv().is_err());
+            });
         });
     }
 }

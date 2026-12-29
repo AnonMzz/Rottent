@@ -90,7 +90,7 @@ def check_windows_exit(exe, archive, home, env, digest):
     store.mkdir(parents=True, exist_ok=True)
     package = home / "Rottent-999.999.999-Windows-x64.zip"
     shutil.copyfile(archive, package)
-    prefs = {"archive": ["999.999.999", str(package)], "digest": digest, "install_on_quit": True}
+    prefs = {"archive": ["999.999.999", str(package)], "digest": digest}
     library = {"items": [], "legacy_checked": True, "updates": prefs}
     (store / "library.json").write_text(json.dumps(library), encoding="utf-8")
     with sp.Popen([exe], cwd=home, env=env) as app:
@@ -110,6 +110,9 @@ def check_windows_exit(exe, archive, home, env, digest):
         finally:
             if app.poll() is None:
                 app.kill()
+    saved = json.loads((store / "library.json").read_bytes())["updates"]
+    assert saved["automatic"] is True and saved["install_on_quit"] is True
+    print("Automatic download and installation enabled by default", flush=True)
     report = store / "update-result.json"
     for _ in range(360):
         if report.exists() and json.loads(report.read_bytes()).get("status") == "restored":
