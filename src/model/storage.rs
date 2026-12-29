@@ -181,6 +181,46 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 impl Store {
+    pub fn multiple_volumes(&self) -> bool {
+        self.session_dirs.len() > 1
+    }
+
+    pub fn restore_dir(&self) -> Result<tempfile::TempDir> {
+        self.ensure_downloads()?;
+        ensure!(
+            self.session_dirs.first() == Some(&self.downloads.canonicalize()?),
+            "Reconnecte le VPN avant de télécharger."
+        );
+        Ok(tempfile::Builder::new()
+            .prefix(".rottent-")
+            .tempdir_in(&self.downloads)?)
+    }
+
+    pub fn finish_restore(&self, dir: tempfile::TempDir, key: &str) -> Result<PathBuf> {
+        self.ensure_downloads()?;
+        let source = dir.path().join("data");
+        ensure!(
+            dir.path().parent() == Some(&self.downloads)
+                && directory(dir.path())?
+                && fs::symlink_metadata(&source)?.is_file(),
+            "Fichier reçu invalide."
+        );
+        let leaf = key.rsplit('/').next().unwrap_or("");
+        let leaf = leaf.strip_suffix(".rottent-aes").unwrap_or(leaf);
+        let name = if valid_name(leaf) {
+            leaf.to_owned()
+        } else {
+            title(leaf)
+        };
+        let parent = self.root.join(FINISHED);
+        let target = parent.join(next_name(&parent, &name)?);
+        if name != "data" {
+            move_dir(&source, &dir.path().join(&name))?;
+        }
+        move_dir(dir.path(), &target)?;
+        Ok(target.join(name))
+    }
+
     pub fn ensure_downloads(&self) -> Result<()> {
         self.ensure_root(&self.root)
     }
@@ -313,10 +353,31 @@ impl Store {
     // Save the chosen folder before the engine receives Start. A magnet may
     // change its display name once metadata arrives, including after a restart.
     pub fn start(&self, library: &mut Library, index: usize) -> Result<Command> {
+        ensure!(
+            library.items[index].cloud.is_none(),
+            "Transfert géré par S3."
+        );
+        let (name, volume) = self.allocate(library, index)?;
+        let item = &library.items[index];
+        Ok(Command::Start {
+            id: item.id.clone(),
+            source: item.source.clone(),
+            directory: name,
+            volume,
+            #[cfg(windows)]
+            legacy: item.legacy_layout,
+        })
+    }
+
+    pub fn allocate(&self, library: &mut Library, index: usize) -> Result<(String, Option<usize>)> {
         let item = &library.items[index];
         ensure!(
             library.legacy_checked && item.moving_to.is_none(),
             "Migration incomplète. Vérifie les dossiers puis relance Rottent."
+        );
+        ensure!(
+            item.cloud.as_ref().is_none_or(|t| t.local),
+            "Un transfert S3 ne peut pas écrire dans un dossier local."
         );
         ensure!(!item.finished, "Ce transfert est déjà terminé.");
         let root = self.item_root(item);
@@ -358,15 +419,7 @@ impl Store {
             }
             Some(Location::Finished(_)) => anyhow::bail!("Ce transfert est déjà classé."),
         };
-        let item = &library.items[index];
-        Ok(Command::Start {
-            id: item.id.clone(),
-            source: item.source.clone(),
-            directory: name,
-            volume,
-            #[cfg(windows)]
-            legacy: item.legacy_layout,
-        })
+        Ok((name, volume))
     }
 
     fn source_path(&self, item: &Item) -> Result<PathBuf> {
@@ -450,7 +503,10 @@ impl Store {
         )? {
             for i in 0..library.items.len() {
                 let item = &library.items[i];
-                if item.location.is_none() && directory(&self.legacy.join(&item.id))? {
+                if item.cloud.is_none()
+                    && item.location.is_none()
+                    && directory(&self.legacy.join(&item.id))?
+                {
                     self.relocate(library, i)?;
                 }
             }

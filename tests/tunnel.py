@@ -32,7 +32,7 @@ def certs(folder):
     for kind in ("server", "client"):
         openssl("req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj",
                 f"/CN={kind}", "-keyout", kind+".key", "-out", kind+".csr")
-        (folder/"ext").write_text(f"extendedKeyUsage={kind}Auth\nkeyUsage=digitalSignature,keyEncipherment\n")
+        (folder/"ext").write_text(f"extendedKeyUsage={kind}Auth\nkeyUsage=digitalSignature,keyEncipherment\nsubjectAltName=IP:10.44.0.1\n")
         openssl("x509", "-req", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial",
                 "-in", kind+".csr", "-days", "1", "-extfile", "ext", "-out", kind+".crt")
     (folder/"server.conf").write_text("""dev tun
@@ -95,6 +95,36 @@ def check_indexer(proto, send, wait_for):
         fetched = wait_for(lambda e: e["event"] == "fetched")
         assert fetched["request"] == request and fetched["response"] == expected, fetched
     print(proto, "indexer and redirect through VPN verified", flush=True)
+
+
+def check_cloud(downloads, send, wait_for, torrent, digest):
+    before = set(downloads.iterdir())
+    config = dict(endpoint=f"https://{SERVER}:8443", region="auto", bucket="fixture",
+                  access="local-test", secret="test", password="demo", encrypt=True)
+    key = "demo/test.bin.rottent-aes"
+
+    def run(action, **params):
+        send(dict(op="cloud", request=7, task=dict(action=action, config=config, **params)))
+        event = wait_for(lambda e: e["event"] == "cloud" and e["finished"])
+        assert event["request"] == 7 and not event.get("error"), (action, event)
+        return event
+
+    run("put", id=digest, source={"Torrent": base64.b64encode(torrent).decode()}, prefix="demo/")
+    assert set(downloads.iterdir()) == before
+    obj, = run("list")["objects"]
+    assert obj["key"] == key and obj["size"] > len(DATA)
+    out = downloads/".rottent-test"
+    out.mkdir()
+    run("get", key=key, output=out.name)
+    assert (out/"data").read_bytes() == DATA
+    run("delete", key=key)
+    assert not run("list")["objects"]
+    mirror = downloads/"Mirror"
+    mirror.mkdir()
+    run("put", id=digest, source={"Torrent": base64.b64encode(torrent).decode()}, prefix="demo/", mirror=mirror.name)
+    assert (mirror/"test.bin").read_bytes() == DATA
+    assert run("list")["objects"][0]["key"] == key
+    print("S3 over VPN verified: encrypted upload without disk, list, restore, delete and dual destination", flush=True)
 
 
 def exercise(tmp, proto, server_image, client_image, config, interrupt=False, recovery=False):
@@ -168,6 +198,8 @@ def exercise(tmp, proto, server_image, client_image, config, interrupt=False, re
         wait_for(lambda e: e["event"] == "ready")
         check_indexer(proto, send, wait_for)
         print(proto, "OpenVPN ready", flush=True)
+        if proto == "udp":
+            check_cloud(downloads, send, wait_for, torrent, digest)
         (downloads/"Transfert de test").mkdir(exist_ok=True)
         start = dict(op="start", id=digest, directory="Transfert de test", source={"Torrent": base64.b64encode(torrent).decode()})
         if switched:
@@ -223,16 +255,23 @@ if __name__ == "__main__":
         rd = assemble(packages, (ROOT/"tests/server.sh").read_bytes())
         rd.add("auth.sh", (ROOT/"tests/auth.sh").read_bytes(), 0o100755)
         rd.copy(CARGO/"examples/fixture", "bin/fixture")
+        sp.run(["go", "build", "-o", str(tmp/"s3fixture"), str(ROOT/"tests/s3fixture.go")],
+               cwd=ROOT/"native/windows", env={**os.environ, "GOOS":"linux", "GOARCH":"arm64", "CGO_ENABLED":"0"}, check=True)
+        rd.copy(tmp/"s3fixture", "bin/s3fixture")
         rd.finish(tmp/"server.gz")
         script = (ROOT/"worker/start.sh").read_text()
         probe = (ROOT/"tests/probe.sh").read_text()
         script = script.replace("        engine=$!", "        engine=$!\n" + probe)
-        assemble(packages, script.encode()).finish(tmp/"probe.gz")
+
         for proto in ["udp", "tcp"]:
             directory = tmp/proto
             directory.mkdir()
             (directory/"available").write_bytes(b"\xff" * 8)
             config = certs(directory)
+            if proto == "udp":
+                probe_image = assemble(packages, script.encode())
+                probe_image.copy(directory/"ca.crt", "etc/ssl/certs/test-ca.crt")
+                probe_image.finish(tmp/"probe.gz")
             image = tmp/"probe.gz" if proto == "udp" else APP/"guest.gz"
             if proto == "tcp":
                 exercise(directory, proto, tmp/"server.gz", image, config, interrupt=True)

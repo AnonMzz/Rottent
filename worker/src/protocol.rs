@@ -29,6 +29,13 @@ pub enum Command {
         url: String,
         torrent: bool,
     },
+    Cloud {
+        request: u64,
+        task: serde_json::Value,
+    },
+    CancelCloud {
+        request: u64,
+    },
     Ping,
     Quit,
 }
@@ -50,10 +57,22 @@ pub struct Progress {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     Ready,
-    Fetched { request: u64, response: WebResponse },
+    Cloud {
+        request: u64,
+        #[serde(flatten)]
+        reply: CloudReply,
+    },
+    Fetched {
+        request: u64,
+        response: WebResponse,
+    },
     Progress(Progress),
-    Failed { id: String },
-    Fatal { reason: String },
+    Failed {
+        id: String,
+    },
+    Fatal {
+        reason: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -85,3 +104,22 @@ impl std::fmt::Debug for WebResponse {
 
 pub const MAX_FEED: usize = 4 * 1024 * 1024;
 pub const MAX_TORRENT: usize = 16 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize, Debug, Default)]
+#[serde(default)]
+pub struct CloudReply {
+    pub finished: bool,
+    pub error: Option<String>,
+    pub name: Option<String>,
+    pub total: u64,
+    pub done: u64,
+    pub completed: usize,
+    pub objects: Vec<CloudObject>,
+    pub more: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct CloudObject {
+    pub key: String,
+    pub size: u64,
+}

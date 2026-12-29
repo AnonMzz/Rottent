@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod catalog;
+mod cloud;
 mod countries;
 mod engine;
 mod model;
@@ -67,6 +68,7 @@ enum Filter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
+    Storage,
     Indexer(Option<usize>),
     Destination,
     Add,
@@ -75,6 +77,8 @@ enum Panel {
 
 #[derive(Clone, Copy)]
 enum Act {
+    Place(cloud::Placement),
+    Cloud(cloud::Action),
     Show(Panel),
     Close,
     Browse(bool),
@@ -129,6 +133,8 @@ struct Desk {
     panel: Option<Panel>,
     pending_destination: Option<PathBuf>,
     catalog: catalog::Catalog,
+    drive: cloud::Drive,
+    awaiting: Vec<Item>,
     search: bool,
     query: Entity<InputState>,
     link: Entity<InputState>,
@@ -190,6 +196,8 @@ impl Desk {
         })
         .detach();
         let mut desk = Self {
+            awaiting: vec![],
+            drive: cloud::Drive::new(&folder, window, cx),
             catalog: catalog::Catalog::new(&folder, window, cx),
             folder,
             library,
@@ -361,7 +369,7 @@ impl Desk {
             Mood::Nap
         };
         self.cat.update(cx, |cat, cx| {
-            cat.compact = !items.is_empty();
+            cat.compact = !items.is_empty() || self.drive.visible;
             cat.mood = mood;
             if let Some(m) = reaction {
                 cat.react(m);
@@ -372,6 +380,7 @@ impl Desk {
     }
 
     fn clear_engine(&mut self) {
+        self.drive.disconnect();
         self.catalog.posters.cancel();
         for job in &mut self.catalog.jobs {
             job.reply = None;
@@ -433,6 +442,9 @@ impl Desk {
         let mut reaction = None;
         for event in events {
             match event {
+                Event::Cloud { request, reply } => {
+                    reaction = self.cloud_event(request, reply).or(reaction);
+                }
                 Event::Fetched { request, response } => {
                     if let Some(reply) = self
                         .catalog
@@ -451,6 +463,7 @@ impl Desk {
                         continue;
                     }
                     engine.ready = true;
+                    self.refresh_drive();
                     self.reconnect = None;
                     for i in 0..self.library.items.len() {
                         if self.library.items[i].active() {
@@ -464,7 +477,7 @@ impl Desk {
                         .library
                         .items
                         .iter()
-                        .position(|i| i.id == progress.id && i.active())
+                        .position(|i| i.id == progress.id && i.cloud.is_none() && i.active())
                     {
                         self.library.items[i].progress(progress);
                         if self.library.items[i].finished {
@@ -513,6 +526,10 @@ impl Desk {
     }
 
     fn start_item(&mut self, index: usize) {
+        if self.library.items[index].cloud.is_some() {
+            self.pump_cloud();
+            return;
+        }
         let Some(engine) = self.engine.as_ref().filter(|e| e.ready) else {
             return;
         };
@@ -531,12 +548,43 @@ impl Desk {
 
     fn insert(&mut self, item: Item) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !self.library.items.iter().any(|i| i.id == item.id),
+            !self
+                .library
+                .items
+                .iter()
+                .chain(&self.awaiting)
+                .any(|i| i.id == item.id),
             "Ce torrent est déjà dans la bibliothèque."
         );
-        self.library.items.insert(0, item);
-        self.start_item(0);
+        anyhow::ensure!(
+            !self.drive.failed_load,
+            "Vérifie la configuration s3.json avant d’ajouter un torrent."
+        );
         self.catalog.cancel();
+        self.awaiting.push(item);
+        if self.drive.config.is_some() {
+            self.panel = Some(Panel::Storage);
+            self.transition += 1;
+        } else {
+            self.place(cloud::Placement::Local);
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, mode: cloud::Placement) {
+        if self.awaiting.is_empty() {
+            return;
+        }
+        if mode != cloud::Placement::Local && self.drive.config.is_none() {
+            self.message = Some("Relie le bucket avant d’envoyer ce torrent.".into());
+            return;
+        }
+        for mut item in std::mem::take(&mut self.awaiting) {
+            item.cloud = self.drive.target(mode);
+            self.library.items.insert(0, item);
+            self.start_item(0);
+        }
+        self.drive.hide();
         self.catalog.visible = false;
         self.catalog.editor = None;
         self.search = false;
@@ -545,7 +593,6 @@ impl Desk {
         self.panel = None;
         self.transition += 1;
         self.save();
-        Ok(())
     }
 
     fn files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
@@ -589,6 +636,9 @@ impl Desk {
             }
         }
         self.focus.focus(window);
+        if !self.awaiting.is_empty() {
+            self.panel = Some(Panel::Storage);
+        }
         self.refresh(
             Some(if self.message.is_some() {
                 Mood::Alarm
@@ -603,8 +653,24 @@ impl Desk {
         self.scroll_gesture = None;
         self.message = None;
         let mut reaction = None;
+        if self.panel == Some(Panel::Storage)
+            && !matches!(action, Act::Place(_) | Act::Close | Act::Dismiss)
+        {
+            return;
+        }
         match action {
+            Act::Place(mode) => {
+                self.place(mode);
+                self.focus.focus(window);
+                reaction = Some(Mood::Joy);
+            }
+            Act::Cloud(action) => {
+                if let Err(err) = self.cloud_action(action, window, cx) {
+                    self.message = Some(err.to_string());
+                }
+            }
             Act::Explore => {
+                self.drive.hide();
                 self.catalog.visible = !self.catalog.visible;
                 self.transition += 1;
                 if self.catalog.visible && !self.catalog.sources.is_empty() {
@@ -751,10 +817,13 @@ impl Desk {
                 }
             }
             Act::Close => {
+                self.awaiting.clear();
                 self.pending_destination = None;
                 self.catalog.editor = None;
                 if self.panel.take().is_none() {
-                    if self.catalog.visible {
+                    if self.drive.visible {
+                        self.drive.hide();
+                    } else if self.catalog.visible {
                         self.catalog.visible = false;
                         self.catalog.cancel();
                     } else {
@@ -849,11 +918,9 @@ impl Desk {
                 item.failed = false;
                 item.idle();
                 if item.paused {
-                    if let Some(e) = self.engine.as_ref().filter(|e| e.ready) {
-                        let _ = e.commands.send(Command::Stop {
-                            id: item.id.clone(),
-                        });
-                    }
+                    let id = item.id.clone();
+                    let cloud = item.cloud.is_some();
+                    self.stop_transfer(id, cloud);
                     reaction = Some(Mood::Nap);
                 } else {
                     self.start_item(i);
@@ -866,9 +933,7 @@ impl Desk {
                     return;
                 }
                 let item = self.library.items.remove(i);
-                if let Some(e) = self.engine.as_ref().filter(|e| e.ready) {
-                    let _ = e.commands.send(Command::Stop { id: item.id });
-                }
+                self.stop_transfer(item.id, item.cloud.is_some());
                 self.save();
             }
             Act::Open(index) => {

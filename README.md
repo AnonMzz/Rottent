@@ -44,6 +44,26 @@ Rottent affiche jusqu’à 100 résultats par source, regroupe les doublons par 
 
 Les URL et clés sont enregistrées **en clair** dans `indexers.json`, dans le même dossier privé que `vpn.json`. Évite de partager ce fichier. Rottent ne sauvegarde pas l’historique des recherches. Les magnets et les métadonnées des torrents ajoutés peuvent contenir des liens privés.
 
+## S3 et Cloudflare R2
+
+1. Clique sur **S3 / R2**. Pour Cloudflare, saisis l’identifiant de compte ou [l’URL du service R2](https://developers.cloudflare.com/r2/api/s3/api/). Rottent utilise la région `auto`. Pour un autre fournisseur, choisis **S3 compatible** et indique son URL HTTPS ainsi que sa région. L’URL ne doit pas contenir le nom du bucket ni de chemin supplémentaire.
+2. Indique le bucket existant et ses deux clés S3. Sur R2, [crée des identifiants](https://developers.cloudflare.com/r2/api/tokens/) limités à ce bucket avec la permission **Object Read & Write**.
+3. Clique sur **Continuer**, configure le chiffrement si tu le souhaites, puis choisis **Lier le bucket**. Le VPN est nécessaire pour accéder au stockage. Si tu enregistres la configuration hors ligne, l’accès sera vérifié à la connexion, dans **Mon S3**.
+
+Quand un bucket est lié, chaque ajout depuis un magnet, un fichier ou la recherche propose trois destinations. Pour plusieurs fichiers .torrent ouverts ensemble, le choix vaut pour la sélection.
+
+| Choix | Sur le disque | Dans le bucket |
+| --- | --- | --- |
+| S3 uniquement | Aucune copie des fichiers | Un objet par fichier |
+| S3 et cet ordinateur | Fichiers en clair dans la destination locale | Copie envoyée pendant le même téléchargement |
+| Cet ordinateur uniquement | Téléchargement local classique | Aucun envoi |
+
+La destination est conservée pour chaque transfert. Les envois S3 passent par le VPN, un torrent à la fois. Rottent vérifie les morceaux en mémoire avant envoi et limite la taille d’un morceau à 32 Mio pour ces deux modes. Les fichiers sont rangés sous `Rottent/<identifiant unique>/` en préservant leur arborescence. Le disque conserve la configuration, les métadonnées et la progression. Après une pause ou une coupure, la reprise S3 repart au début du premier fichier non confirmé. Les fichiers terminés restent en place. Prévois une règle de nettoyage des [envois multiparties incomplets](https://developers.cloudflare.com/r2/objects/upload-objects/) si la connexion tombe avant leur annulation.
+
+**Chiffrement facultatif.** La phrase secrète de ton choix sert à dériver une clé par fichier avec Argon2id (sel aléatoire de 16 octets, 3 passages, 32 Mio, parallélisme 2). Les objets `.rottent-aes` contiennent la signature `ROTAES01`, le sel et un flux [DARE v2](https://pkg.go.dev/github.com/minio/sio) en AES-256-GCM. Un octet de valeur 1 précède les données dans le flux authentifié, même pour un fichier vide. Les noms et les tailles restent visibles. **Sauvegarde ta clé séparément** avant de la modifier ou de dissocier le compte. Il faut la clé d’origine pour télécharger un ancien fichier chiffré.
+
+Dans **Mon S3**, clique sur **Actualiser** pour parcourir le bucket ou filtrer par début de chemin. Le compteur indique la taille des objets affichés. L’icône du nuage sur une carte ouvre les objets de ce torrent. La flèche de téléchargement restaure un fichier dans **Terminés** et le déchiffre si nécessaire. Vérifie le chemin avant de confirmer la suppression d’un objet. Retirer une carte de la file ou dissocier le bucket conserve les objets distants.
+
 ## Où sont les fichiers ?
 
 Pour choisir la destination, clique sur **Modifier** en bas à droite, puis **Parcourir…**. Sélectionne un dossier et clique sur **Appliquer**. Le bouton **Par défaut** permet de revenir à **Documents/Rotten**. Si le VPN est actif, **Appliquer et reconnecter** le relance pour prendre en compte le changement.
@@ -88,6 +108,8 @@ Les fichiers de configuration restent sur ton ordinateur.
 - macOS utilise `~/Library/Application Support/Rottent/`.
 - Windows utilise `%USERPROFILE%\AppData\Local\Rottent\`.
 
+Le fichier `s3.json` contient **en clair** les identifiants du bucket et la phrase secrète AES. Il est protégé comme `vpn.json`. Dissocier le compte supprime ce fichier local.
+
 Le fichier `vpn.json` contient l’identifiant et le mot de passe **en clair**. Il utilise les permissions Unix `0600` sur macOS et hérite des droits du dossier du profil sur Windows. Un programme exécuté sous ton compte ou une personne ayant accès à tes sauvegardes peut lire ces valeurs. Évite de partager ce fichier.
 
 Rottent conserve une copie privée `profile.ovpn` à côté de `vpn.json`. Le profil peut contenir des clés privées. Le fichier d’origine est conservé. Pour appliquer un changement du fichier d’origine, importe-le à nouveau. Les champs sont préremplis uniquement si l’empreinte de la copie correspond. Oublier le profil efface la copie privée. Après déconnexion, utilise **Effacer** dans le panneau VPN pour supprimer les identifiants tout en gardant le profil. Oublier le profil ou le remplacer par un profil différent supprime également les identifiants.
@@ -124,11 +146,11 @@ Le workflow [Release](.github/workflows/release.yml) compile les deux plateforme
 
 ```sh
 git push origin main
-git tag v0.4.3
-git push origin v0.4.3
+git tag v0.4.4
+git push origin v0.4.4
 ```
 
-Un tag comme `v0.4.3-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
+Un tag comme `v0.4.4-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
 
 ## Construire et vérifier
 
@@ -143,7 +165,7 @@ cargo test --release --locked
 
 ### macOS
 
-Sur un Mac Apple Silicon, installe Rust stable récent avec rustup, Xcode et Python 3. La compilation utilise le compilateur Swift et les outils de signature Apple. Le premier lancement du script télécharge Zig et des paquets Alpine Linux dont les empreintes sont vérifiées. Ils sont mis en cache sous `target/native`. La reconstruction ne nécessite pas Docker. L’application produite est signée localement.
+Sur un Mac Apple Silicon, installe Rust stable récent avec rustup, Xcode, Python 3 et Go selon [go.mod](native/windows/go.mod). La compilation utilise le compilateur Swift et les outils de signature Apple. Le premier lancement du script télécharge Zig et des paquets Alpine Linux dont les empreintes sont vérifiées. Ils sont mis en cache sous `target/native`. La reconstruction ne nécessite pas Docker. L’application produite est signée localement.
 
 ```sh
 rustup target add aarch64-unknown-linux-musl
@@ -153,7 +175,7 @@ open dist/Rottent.app
 
 Lance les tests après la construction. Les tests GPUI rouvrent une bibliothèque temporaire et vérifient que seuls les transferts actifs démarrent après confirmation du tunnel.
 
-Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet macOS. Il démarre un deuxième environnement temporaire qui contient un serveur OpenVPN, un tracker et un pair locaux, avec des certificats et des identifiants de test. Il vérifie l’authentification, la récupération d’un flux et d’une redirection via le tunnel, les débits et l’intégrité du fichier. En TCP, il redémarre le moteur pendant le téléchargement. Le pair ne propose ensuite que les morceaux manquants pour vérifier la réutilisation des données sur disque. En UDP, le script lance aussi le test GPUI de reconnexion, ignoré par un simple `cargo test`. Une sonde de test coupe `tun0` en plein transfert et contrôle le blocage des sorties directes. GPUI attend ensuite le nouveau tunnel et reprend la file avec le moteur du paquet macOS. La sonde est absente de l’application livrée.
+Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet macOS. Il démarre un deuxième environnement temporaire qui contient un serveur OpenVPN, un tracker un pair et un serveur HTTPS simulant S3, avec des certificats et des identifiants de test. Il vérifie l’authentification, la récupération d’un flux et d’une redirection via le tunnel, les débits et l’intégrité du fichier. En TCP, il redémarre le moteur pendant le téléchargement. Le pair ne propose ensuite que les morceaux manquants pour vérifier la réutilisation des données sur disque. En UDP, le script lance aussi le test GPUI de reconnexion, ignoré par un simple `cargo test`. Une sonde de test coupe `tun0` en plein transfert et contrôle le blocage des sorties directes. GPUI attend ensuite le nouveau tunnel et reprend la file avec le moteur du paquet macOS. Le test vérifie aussi l’envoi S3 chiffré, le mode mixte, la liste, la restauration et la suppression. La sonde et le serveur de test sont absents de l’application livrée.
 
 ```sh
 tests/run.sh

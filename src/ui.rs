@@ -1,5 +1,6 @@
 mod cards;
 mod catalog;
+mod drive;
 mod gallery;
 use super::*;
 use gpui_component::{
@@ -120,7 +121,7 @@ fn appear(div: Div, id: impl Into<ElementId>, travel: f32) -> impl IntoElement {
     )
 }
 
-fn bytes(n: u64) -> String {
+pub(super) fn bytes(n: u64) -> String {
     let mut v = n as f64;
     let mut unit = "o";
     for next in ["Ko", "Mo", "Go", "To"] {
@@ -217,8 +218,47 @@ impl Desk {
             .gap(px(11.))
             .child(text("Rottent", 22., INK).font_weight(FontWeight::EXTRA_BOLD))
             .child(div().flex_1())
+            .when(!self.drive.visible, |r| {
+                r.child(
+                    button(cx, "cloud", Act::Cloud(cloud::Action::Open))
+                        .debug_selector(|| "s3".into())
+                        .gap(px(7.))
+                        .h(px(35.))
+                        .px(px(11.))
+                        .rounded_full()
+                        .when(self.drive.config.is_some(), |s| s.bg(rgb(PALE)))
+                        .hover(|s| s.bg(rgb(SIDE)))
+                        .child(icon("cloud", 18., DEEP))
+                        .child(
+                            text(
+                                if self.drive.config.is_some() {
+                                    "Mon S3"
+                                } else {
+                                    "S3 / R2"
+                                },
+                                13.,
+                                DEEP,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .tooltip(|w, cx| Tooltip::new("Stockage S3 et Cloudflare R2").build(w, cx)),
+                )
+            })
             .child(vpn)
-            .child(if self.catalog.visible {
+            .child(if self.drive.visible {
+                pill(
+                    cx,
+                    "drive-back",
+                    "arrow-left",
+                    if self.drive.form.is_some() && self.drive.config.is_some() {
+                        "Mon bucket"
+                    } else {
+                        "Bibliothèque"
+                    },
+                    Act::Cloud(cloud::Action::Back),
+                    false,
+                )
+            } else if self.catalog.visible {
                 pill(
                     cx,
                     "back-library",
@@ -240,7 +280,7 @@ impl Desk {
                     })
             })
             .when(
-                !self.catalog.visible && !self.library.items.is_empty(),
+                !self.drive.visible && !self.catalog.visible && !self.library.items.is_empty(),
                 |r| {
                     r.child(pill(
                         cx,
@@ -295,7 +335,7 @@ impl Desk {
             tabs = tabs.child(tab);
         }
         col().flex_none().child(header).when(
-            !self.catalog.visible && !self.library.items.is_empty(),
+            !self.drive.visible && !self.catalog.visible && !self.library.items.is_empty(),
             |d| {
                 d.child(
                     tabs.child(div().flex_1())
@@ -578,6 +618,7 @@ impl Desk {
 
     fn panel(&self, panel: Panel, cx: &Context<Self>) -> Div {
         let (heading, glyph) = match panel {
+            Panel::Storage => ("Où enregistrer le torrent ?", "download"),
             Panel::Destination => ("Dossier de destination", "folder"),
             Panel::Indexer(None) => ("Ajouter une source", "globe"),
             Panel::Indexer(Some(_)) => ("Modifier la source", "settings-2"),
@@ -611,6 +652,9 @@ impl Desk {
                     .child(tool(cx, "close", "close", "Fermer", Act::Close)),
             );
         match panel {
+            Panel::Storage => {
+                card = self.placement_panel(card, cx);
+            }
             Panel::Destination => {
                 let root = self
                     .pending_destination
@@ -890,7 +934,9 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = if self.catalog.visible {
+        let view = if self.drive.visible {
+            self.drive_view(cx)
+        } else if self.catalog.visible {
             self.catalog_view(window, cx)
         } else {
             self.library_view(cx)
@@ -921,7 +967,11 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &Import, w, cx| d.act(Act::Browse(false), w, cx)))
             .on_action(cx.listener(|d, _: &NewLink, w, cx| d.act(Act::Show(Panel::Add), w, cx)))
             .on_action(cx.listener(|d, _: &Find, w, cx| {
-                if d.panel.is_none() && !d.catalog.visible && !d.library.items.is_empty() {
+                if d.panel.is_none()
+                    && !d.drive.visible
+                    && !d.catalog.visible
+                    && !d.library.items.is_empty()
+                {
                     d.act(Act::Search, w, cx)
                 }
             }))
@@ -935,7 +985,7 @@ impl Render for Desk {
             .on_drop(cx.listener(|d, files: &ExternalPaths, w, cx| d.files(files.paths(), w, cx)))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.border_2().border_color(rgb(VIOLET)))
             .when(
-                !self.catalog.visible && self.library.items.is_empty(),
+                !self.drive.visible && !self.catalog.visible && self.library.items.is_empty(),
                 |d| {
                     d.child(
                         img("art/sky.svg")

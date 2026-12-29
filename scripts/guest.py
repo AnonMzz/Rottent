@@ -80,6 +80,7 @@ def assemble(packages, startup=None):
         rd.add(f"modules/{i:02}-{module}.ko", gzip.decompress(path.read_bytes()))
     for exe in ["channel", "rottent-engine"]:
         rd.copy(CARGO/exe, "bin/"+exe)
+    rd.copy(OUT/"rottent-cloud", "bin/rottent-cloud")
     rd.add("init", (ROOT/"native/init").read_bytes(), 0o100755)
     rd.add("start.sh", startup or (ROOT/"worker/start.sh").read_bytes(), 0o100755)
     return rd

@@ -10,6 +10,7 @@
 __pycache__/
 indexers.json
 vpn.json
+s3.json
 library.json
 library.tmp
 *.crt

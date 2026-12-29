@@ -367,6 +367,10 @@ impl Desk {
             "En pause"
         } else if !active {
             "En attente du VPN"
+        } else if item.cloud.is_some() && !self.drive.uploading(&item.id) {
+            "En file d’attente"
+        } else if item.cloud.is_some() && live.is_some() {
+            "Transfert en cours"
         } else if checking {
             "Vérification…"
         } else if live.is_none() {
@@ -377,6 +381,16 @@ impl Desk {
             "Téléchargement"
         };
         let mut subtitle = status.to_owned();
+        if let Some(t) = &item.cloud {
+            subtitle.push_str(if t.local {
+                "  ·  S3 + disque"
+            } else {
+                "  ·  S3"
+            });
+            if t.encrypted {
+                subtitle.push_str(" (AES)");
+            }
+        }
         if item.total > 0 {
             let amount = if item.finished {
                 bytes(item.total)
@@ -439,17 +453,28 @@ impl Desk {
                             Act::Toggle(i),
                         ))
                     })
-                    .child(tool(
-                        cx,
-                        ("open", i),
-                        "folder-open",
-                        if cfg!(windows) {
-                            "Voir dans l’explorateur"
-                        } else {
-                            "Voir dans le Finder"
-                        },
-                        Act::Open(Some(i)),
-                    ))
+                    .when(item.cloud.is_some(), |r| {
+                        r.child(tool(
+                            cx,
+                            ("open-s3", i),
+                            "cloud",
+                            "Voir dans le bucket",
+                            Act::Cloud(cloud::Action::Browse(i)),
+                        ))
+                    })
+                    .when(item.cloud.as_ref().is_none_or(|t| t.local), |r| {
+                        r.child(tool(
+                            cx,
+                            ("open", i),
+                            "folder-open",
+                            if cfg!(windows) {
+                                "Voir dans l’explorateur"
+                            } else {
+                                "Voir dans le Finder"
+                            },
+                            Act::Open(Some(i)),
+                        ))
+                    })
                     .child(tool(
                         cx,
                         ("remove", i),
@@ -498,7 +523,20 @@ impl Desk {
                         .child(fill),
                 )
             })
-            .when(active, |d| {
+            .when(active && item.cloud.is_some(), |d| {
+                let t = item.cloud.as_ref().unwrap();
+                d.child(
+                    row().gap(px(8.)).child(icon("cloud", 16., DEEP)).child(
+                        text(
+                            format!("{}  ·  {} fichier(s) envoyé(s)", t.bucket, t.completed),
+                            13.,
+                            DEEP,
+                        )
+                        .truncate(),
+                    ),
+                )
+            })
+            .when(active && item.cloud.is_none(), |d| {
                 d.child(
                     row()
                         .gap(px(7.))

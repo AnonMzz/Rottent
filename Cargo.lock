@@ -5035,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "rottent"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "anyhow",
  "base64",
@@ -5061,6 +5061,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
  "zed-reqwest",
  "zeroize",

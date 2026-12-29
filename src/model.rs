@@ -39,6 +39,8 @@ pub struct Item {
     pub id: String,
     pub name: String,
     pub source: Source,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud: Option<crate::cloud::Target>,
     pub paused: bool,
     pub finished: bool,
     pub total: u64,
@@ -68,6 +70,7 @@ impl Item {
             id,
             name,
             source,
+            cloud: None,
             paused: false,
             finished: false,
             total,

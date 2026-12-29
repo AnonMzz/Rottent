@@ -41,8 +41,7 @@ jobs:
           restore-keys: desktop-${{ matrix.os }}-
       - id: version
         run: python3 scripts/version.py
-      - if: runner.os == 'Windows'
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: native/windows/go.mod
           cache-dependency-path: native/windows/go.sum

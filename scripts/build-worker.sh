@@ -28,3 +28,10 @@ export AR_aarch64_unknown_linux_musl="$dest/ar"
 export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
 export CARGO_TARGET_DIR="$dest/cargo"
 cargo build --manifest-path worker/Cargo.toml --release --locked --target aarch64-unknown-linux-musl -j 6 "$@"
+
+# Shared with Windows. This binary runs only inside the Linux VPN guest.
+(
+    cd native/windows
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=readonly -tags=disable_libutp,nosqlite \
+        -trimpath -ldflags '-s -w' -o "$dest/rottent-cloud" ./cmd/cloud
+)

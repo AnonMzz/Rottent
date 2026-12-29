@@ -1,3 +1,4 @@
+mod cloud;
 mod fetch;
 mod protocol;
 mod rates;
@@ -175,6 +176,7 @@ async fn main() -> Result<()> {
     )
     .await?;
     let mut jobs = Jobs::new();
+    let mut cloud = HashMap::new();
     let mut meters = HashMap::<String, RateBook>::new();
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut tick = interval(Duration::from_millis(750));
@@ -187,6 +189,10 @@ async fn main() -> Result<()> {
                 last = Instant::now();
                 match serde_json::from_str::<Command>(&line)? {
                     Command::Ping => (),
+                    Command::Cloud { request, task } => {
+                        cloud.insert(request, cloud::start(request, task));
+                    }
+                    Command::CancelCloud { request } => { cloud.remove(&request); }
                     Command::Fetch { request, url, torrent } => {
                         tokio::spawn(async move {
                             let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
@@ -205,6 +211,7 @@ async fn main() -> Result<()> {
             },
             _ = tick.tick() => {
                 if last.elapsed() > Duration::from_secs(15) { break; }
+                cloud.retain(|_, tx| !tx.is_closed());
                 report(&session, &mut jobs, &mut meters).await?;
             }
         }

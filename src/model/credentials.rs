@@ -155,7 +155,11 @@ impl Store {
     }
 
     pub fn forget_credentials(&self) -> Result<()> {
-        match fs::remove_file(self.folder.join(FILE)) {
+        self.remove_private(FILE)
+    }
+
+    pub(crate) fn remove_private(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.folder.join(name)) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }

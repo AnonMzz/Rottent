@@ -4,12 +4,12 @@ package main
 
 import (
 	"bufio"
-	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/netip"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,9 +17,10 @@ import (
 	"time"
 
 	"github.com/anacrolix/torrent"
-	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
 	"github.com/n0madic/go-openvpn/pkg/netstack"
+
+	"rottent.local/session/cloud"
 )
 
 type command struct {
@@ -31,10 +32,8 @@ type command struct {
 	Directory string
 	Volume    uint
 	Legacy    bool
-	Source    struct {
-		Magnet  string
-		Torrent []byte
-	}
+	Source    cloud.Source
+	Task      cloud.Task
 }
 
 // Use a single private, pre-allocated folder per job. Legacy multi-file
@@ -86,36 +85,7 @@ type job struct {
 type event map[string]any
 
 func specFor(c command) (*torrent.TorrentSpec, error) {
-	var spec *torrent.TorrentSpec
-	var err error
-	if c.Source.Magnet != "" {
-		spec, err = torrent.TorrentSpecFromMagnetUri(c.Source.Magnet)
-	} else {
-		mi, e := metainfo.Load(bytes.NewReader(c.Source.Torrent))
-		if e != nil {
-			return nil, e
-		}
-		spec, err = torrent.TorrentSpecFromMetaInfoErr(mi)
-	}
-	if err != nil || spec.InfoHash.HexString() != c.ID {
-		return nil, errors.New("invalid torrent")
-	}
-	// External metadata and web seeds are not required for v1 torrents.
-	spec.Sources = nil
-	spec.Webseeds = nil
-	spec.DhtNodes = nil
-	spec.PeerAddrs = nil
-	for i, tier := range spec.Trackers {
-		allowed := tier[:0]
-		for _, raw := range tier {
-			u, e := url.Parse(raw)
-			if e == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "udp") {
-				allowed = append(allowed, raw)
-			}
-		}
-		spec.Trackers[i] = allowed
-	}
-	return spec, nil
+	return cloud.Spec(c.ID, c.Source)
 }
 
 func (j *job) report(id string, now time.Time) (event, bool) {
@@ -228,6 +198,12 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 			}
 		}
 	}()
+	pending := map[uint64]context.CancelFunc{}
+	defer func() {
+		for _, cancel := range pending {
+			cancel()
+		}
+	}()
 	jobs := map[string]*job{}
 	stop := func(id string) {
 		if j := jobs[id]; j != nil {
@@ -247,6 +223,13 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 		case <-lost:
 			return "disconnected"
 		case response := <-responses:
+			if response["event"] == "cloud" && response["finished"] == true {
+				id := response["request"].(uint64)
+				if cancel := pending[id]; cancel != nil {
+					cancel()
+					delete(pending, id)
+				}
+			}
 			if out.Encode(response) != nil {
 				return ""
 			}
@@ -255,6 +238,30 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 				return ""
 			}
 			switch c.Op {
+			case "cancel_cloud":
+				if cancel := pending[c.Request]; cancel != nil {
+					cancel()
+				}
+			case "cloud":
+				ctx, cancel := context.WithCancel(context.Background())
+				pending[c.Request] = cancel
+				go func(c command) {
+					if c.Task.Volume >= uint(len(roots)) {
+						select {
+						case responses <- event{"event": "cloud", "request": c.Request, "finished": true, "error": "Volume indisponible."}:
+						case <-done:
+						}
+						return
+					}
+					cloud.Run(ctx, c.Task, client, &http.Transport{DialContext: network.DialContext}, roots[c.Task.Volume], func(e cloud.Event) {
+						e["event"] = "cloud"
+						e["request"] = c.Request
+						select {
+						case responses <- e:
+						case <-done:
+						}
+					})
+				}(c)
 			case "fetch":
 				go func(c command) {
 					result := event{"event": "fetched", "request": c.Request, "response": network.fetch(c)}
