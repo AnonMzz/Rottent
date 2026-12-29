@@ -473,6 +473,13 @@ impl Desk {
                     .child(icon("settings-2", 16., DEEP))
                     .child(text("Transferts", 13., DEEP)),
             )
+            .child(div().w(px(1.)).h(px(14.)).bg(rgb(LINE)))
+            .child(
+                text(concat!("v", env!("CARGO_PKG_VERSION")), 12., SUB)
+                    .ml(px(7.))
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM),
+            )
             .child(div().flex_1())
             .child(
                 button(cx, "downloads", Act::Open(None))
