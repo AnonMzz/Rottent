@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location (Join-Path $PSScriptRoot '..')
-$version = (Select-String '^version = "([^"]+)"' Cargo.toml | Select-Object -First 1).Matches.Groups[1].Value
+$version = (cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json).packages[0].version
 $root = Join-Path (Get-Location) 'dist/Rottent'
 New-Item $root -ItemType Directory -Force | Out-Null
 if (-not $env:GPUI_FXC_PATH) {
@@ -14,8 +14,8 @@ Push-Location native/windows
 try {
     $env:CGO_ENABLED = '0'
     go mod verify
-    go test -mod=readonly -tags=disable_libutp,nosqlite ./...
-    go build -mod=readonly -tags=disable_libutp,nosqlite -trimpath -ldflags '-s -w' -o "$root/RottentSession.exe" .
+    go test -mod=readonly '-tags=disable_libutp,nosqlite' ./...
+    go build -mod=readonly '-tags=disable_libutp,nosqlite' -trimpath -ldflags '-s -w' -o "$root/RottentSession.exe" .
 } finally {
     Pop-Location
 }
