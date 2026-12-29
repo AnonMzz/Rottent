@@ -1,13 +1,24 @@
 # Rottent
 
-Client BitTorrent en Rust et GPUI pour Mac Apple Silicon. Rottent embarque son moteur de transfert, OpenVPN et un environnement Linux isolé. L’application fonctionne sans Docker et ne nécessite aucune installation de serveur VPN sur le Mac.
+Client BitTorrent en Rust et GPUI pour macOS Apple Silicon et Windows x64. OpenVPN est intégré aux deux versions. Aucun serveur local, Docker ou WSL à installer.
+
+## Installation
+
+Télécharge l’archive de ta plateforme depuis [les releases du dépôt privé](https://github.com/AnonMzz/Rottent/releases/latest). Le fichier `SHA256SUMS.txt` permet de vérifier les deux archives.
+
+| Plateforme | Archive | Démarrage |
+| --- | --- | --- |
+| macOS sur puce Apple | `Rottent-…-macOS-arm64.zip` | Décompresse puis ouvre `Rottent.app`. La signature est locale, sans notarisation. |
+| Windows 10 ou 11 x64 | `Rottent-…-Windows-x64.zip` | Extrais tout le dossier et lance `Rottent.exe`. Garde `RottentSession.exe` à côté. Les exécutables ne sont pas signés. |
+
+Sur Windows, le moteur OpenVPN fonctionne dans le processus auxiliaire sans pilote réseau ni privilèges administrateur. Choisis un profil TUN IPv4 avec certificats intégrés, chiffrement AEAD et un bloc `tls-crypt`, `tls-crypt-v2` ou `tls-auth`. Les profils anciens, notamment CBC, et certaines directives avancées sont incompatibles. Les raccourcis utilisent Ctrl sous Windows et ⌘ sur Mac.
 
 ## Démarrer
 
-1. Ouvre `dist/Rottent.app`. Si une ancienne version est ouverte, quitte-la avec ⌘Q avant de relancer.
+1. Quitte toute version déjà ouverte puis lance Rottent.
 2. Clique sur le bouton VPN ou utilise ⌘, pour importer un profil `.ovpn`. Renseigne tes identifiants si le profil en demande. Tu peux cliquer sur **Enregistrer** sans te connecter. **Se connecter** enregistre également les deux champs avant de démarrer la session.
 3. Ajoute un lien magnet avec ⌘N ou un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque le tunnel est prêt.
-4. Les fichiers se trouvent dans `~/Downloads/Rottent/<infohash>/`. L’icône de dossier d’une carte ouvre leur emplacement. Retirer un torrent conserve ses fichiers.
+4. Les fichiers se trouvent dans `~/Downloads/Rottent/<infohash>/` ou `%USERPROFILE%\Downloads\Rottent\<infohash>\`. L’icône de dossier d’une carte ouvre leur emplacement. Retirer un torrent conserve ses fichiers.
 
 ⌘F filtre la bibliothèque. Le client peut envoyer des morceaux pendant la réception et arrête le partage une fois le torrent terminé. Le moteur attend un identifiant BitTorrent v1 pour les magnets.
 
@@ -23,11 +34,16 @@ Les essais automatiques après coupure concernent une session établie avec au m
 
 ## Identifiants
 
-L’identifiant et le mot de passe sont stockés **en clair** dans `~/Library/Application Support/Rottent/vpn.json`. Le fichier a les permissions Unix `0600`. Un processus qui s’exécute sous ton compte ou une personne ayant accès à tes sauvegardes peut lire ces valeurs. Évite de partager ce fichier.
+Les fichiers de configuration restent sur ton ordinateur.
+
+- macOS utilise `~/Library/Application Support/Rottent/`.
+- Windows utilise `%USERPROFILE%\AppData\Local\Rottent\`.
+
+Le fichier `vpn.json` contient l’identifiant et le mot de passe **en clair**. Il utilise les permissions Unix `0600` sur macOS et hérite des droits du dossier du profil sur Windows. Un programme exécuté sous ton compte ou une personne ayant accès à tes sauvegardes peut lire ces valeurs. Évite de partager ce fichier.
 
 Les champs sont préremplis uniquement si l’empreinte du profil OpenVPN correspond. Si le fichier `.ovpn` est modifié, les anciens identifiants ne sont pas repris. Après déconnexion, utilise **Effacer** dans le panneau VPN pour supprimer les identifiants tout en gardant le profil. Oublier le profil ou le remplacer par un profil différent supprime également les identifiants.
 
-Le fichier séparé `~/Library/Application Support/Rottent/library.json` conserve le chemin et l’empreinte du profil, les magnets, les métadonnées des torrents et leur progression. Il peut contenir des URL privées de trackers.
+Le fichier séparé `library.json` conserve le chemin et l’empreinte du profil, les magnets, les métadonnées des torrents et leur progression. Il peut contenir des URL privées de trackers.
 
 ## Lire une carte
 
@@ -44,15 +60,39 @@ Moka est dessiné en temps réel dans `src/moka.rs`. Passe le pointeur sur lui p
 
 ## Portée du VPN
 
-Le coupe-circuit concerne le moteur BitTorrent de Rottent. Les autres applications du Mac conservent leur connexion habituelle. Les pairs voient l’adresse de sortie utilisée par le VPN.
+Le coupe-circuit concerne le moteur BitTorrent de Rottent. Les autres applications de l’ordinateur conservent leur connexion habituelle. Les pairs voient l’adresse de sortie utilisée par le VPN.
 
 - Utilise un profil autonome OpenVPN TUN, IPv4, TCP ou UDP, avec un bloc `<ca>`. Les clés et certificats doivent être intégrés. Les scripts, les fichiers de clés externes et certaines options avancées ne sont pas pris en charge.
-- Rottent retient le premier serveur `remote`. Si le profil contient un nom de domaine, macOS le résout avant le tunnel. Un profil avec une adresse IPv4 explicite évite cette résolution.
-- À la connexion, un auxiliaire Swift utilise le [framework Virtualization d’Apple](https://developer.apple.com/documentation/virtualization) pour démarrer une machine Linux temporaire avec deux processeurs virtuels et 512 Mio de mémoire. Elle n’a aucune carte réseau virtuelle. Seul le dossier de téléchargement est partagé. Les paramètres et secrets de connexion transitent par un canal virtio privé et sont placés en mémoire dans la machine temporaire.
+- Rottent retient le premier serveur `remote`. Si le profil contient un nom de domaine, le système le résout avant le tunnel. Un profil avec une adresse IPv4 explicite évite cette résolution.
+- Sur macOS, un auxiliaire Swift utilise le [framework Virtualization d’Apple](https://developer.apple.com/documentation/virtualization) pour démarrer une machine Linux temporaire avec deux processeurs virtuels et 512 Mio de mémoire. Elle n’a aucune carte réseau virtuelle. Seul le dossier de téléchargement est partagé. Les paramètres et secrets de connexion transitent par un canal virtio privé et sont placés en mémoire dans la machine temporaire.
 - Un second canal virtio relaie les paquets OpenVPN vers une adresse IPv4, un port et un protocole choisis avant le démarrage. La machine invitée ne choisit pas d’autre destination. Son pare-feu nftables réserve la boucle locale aux processus privilégiés. Le moteur BitTorrent s’exécute sans privilèges après validation du tunnel. Sa seule sortie IP autorisée est `tun0`. IPv6 est désactivé sur les interfaces. Le DNS du moteur utilise `1.1.1.1` via ce tunnel.
+- Sous Windows, `RottentSession.exe` est un auxiliaire natif compilé en Go. [go-openvpn](https://github.com/n0madic/go-openvpn) ouvre le tunnel et [gVisor](https://github.com/google/gvisor) fournit une pile TCP/IP en mémoire. Les connexions aux pairs, aux trackers et au DHT de [torrent](https://github.com/anacrolix/torrent) passent par cette pile. Le résolveur du moteur contacte `1.1.1.1` dans le tunnel. Les sources web, UPnP et la découverte locale sont désactivés. Le blocage repose sur la configuration des transports internes au moteur, sans modification du pare-feu Windows.
 - À la perte de la connexion, les transferts s’interrompent. Aucun mode direct n’est prévu. Le test local vérifie une coupure simulée et ne garantit pas tous les scénarios de défaillance.
 
+## Publier une version
+
+Le workflow [Release](.github/workflows/release.yml) compile les deux plateformes en parallèle au push d’un tag de version. Le tag détermine la version dans la copie de travail de la CI. Lance par exemple ces commandes pour une prochaine version, après avoir validé les changements.
+
+```sh
+git push origin main
+git tag v0.4.1
+git push origin v0.4.1
+```
+
+Un tag comme `v0.4.1-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
+
 ## Construire et vérifier
+
+### Windows
+
+Utilise Rust stable MSVC x64, Visual Studio Build Tools avec les outils C++ et le SDK Windows incluant `fxc.exe`, Go selon [go.mod](native/windows/go.mod) et PowerShell 7. Le script prépare le dossier portable et son ZIP dans `dist`.
+
+```powershell
+./scripts/package-windows.ps1
+cargo test --release --locked
+```
+
+### macOS
 
 Sur un Mac Apple Silicon, installe Rust stable récent avec rustup, Xcode et Python 3. La compilation utilise le compilateur Swift et les outils de signature Apple. Le premier lancement du script télécharge Zig et des paquets Alpine Linux dont les empreintes sont vérifiées. Ils sont mis en cache sous `target/native`. La reconstruction ne nécessite pas Docker. L’application produite est signée localement.
 
@@ -68,11 +108,14 @@ Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet ma
 
 ```sh
 tests/run.sh
+python3 -u tests/native.py
 cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 cargo fmt --manifest-path worker/Cargo.toml --check
 ```
 
+Le test `tests/native.py` compile les sources de l’auxiliaire Windows pour le Mac de test et les connecte au même serveur OpenVPN local. Il vérifie les transferts TCP et UDP, la reprise et la réaction à une coupure. Il complète les tests Windows exécutés par la CI.
+
 Les tables géographiques sont intégrées à la compilation. Pour actualiser leur instantané, exécute `python3 scripts/countries.py` puis `python3 scripts/networks.py`, vérifie les empreintes des sources enregistrées sous `data/` et reconstruis l’application.
 
-Interface réalisée avec [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), [GPUI Component et ses icônes](https://github.com/longbridge/gpui-component). Le moteur utilise [librqbit](https://github.com/ikatson/rqbit) et [OpenVPN](https://github.com/OpenVPN/openvpn).
+Interface réalisée avec [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), [GPUI Component et ses icônes](https://github.com/longbridge/gpui-component). Le moteur macOS utilise [librqbit](https://github.com/ikatson/rqbit) et [OpenVPN](https://github.com/OpenVPN/openvpn).

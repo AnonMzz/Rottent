@@ -165,7 +165,13 @@ impl Profile {
                                 .all(|b| b.is_ascii_alphanumeric() || b"-_:.@,+/=".contains(&b))),
                         "Paramètre {key} non pris en charge."
                     );
-                    if key != "auth-retry" {
+                    // The Windows userspace stack manages packet sizes and socket buffers.
+                    let managed = cfg!(windows)
+                        && matches!(
+                            key,
+                            "tun-mtu" | "mssfix" | "sndbuf" | "rcvbuf" | "hand-window"
+                        );
+                    if key != "auth-retry" && !managed {
                         config.push_str(&words.join(" "));
                         config.push('\n');
                     }
@@ -246,7 +252,7 @@ impl Profile {
         )
     }
 
-    // Only the VPN endpoint may be resolved by macOS, never trackers or peers.
+    // Only the VPN endpoint may be resolved by the host, never trackers or peers.
     pub fn handshake(&self, user: &str, password: &str) -> Result<Handshake> {
         let ip: Ipv4Addr = (self.host.as_str(), self.port)
             .to_socket_addrs()

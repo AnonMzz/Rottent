@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufWriter, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -205,18 +204,28 @@ pub struct Store {
     _lock: File,
 }
 
+fn private_dir(path: &Path) -> Result<()> {
+    let mut dir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+    dir.recursive(true).create(path)?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(home: &Path) -> Result<(Self, Library)> {
+        #[cfg(not(windows))]
         let folder = home.join("Library/Application Support/Rottent");
+        #[cfg(windows)]
+        let folder = home.join("AppData/Local/Rottent");
         let downloads = home.join("Downloads/Rottent");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&folder)?;
-        let lock = OpenOptions::new()
+        private_dir(&folder)?;
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let lock = options
             .create(true)
             .append(true)
-            .mode(0o600)
             .open(folder.join("lock"))?;
         lock.try_lock().context("Rottent est déjà ouvert.")?;
         let path = folder.join("library.json");
@@ -244,10 +253,7 @@ impl Store {
     }
 
     pub fn ensure_downloads(&self) -> Result<()> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&self.downloads)
+        private_dir(&self.downloads)
             .context("Impossible de créer le dossier Téléchargements/Rottent.")?;
         ensure!(
             !self.downloads.is_symlink(),
@@ -257,19 +263,13 @@ impl Store {
     }
 
     pub fn save(&self, library: &Library) -> Result<()> {
-        let tmp = self.folder.join("library.tmp");
-        let mut writer = BufWriter::new(
-            OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .create(true)
-                .mode(0o600)
-                .open(&tmp)?,
-        );
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
+        let mut writer = BufWriter::new(tmp.as_file_mut());
         serde_json::to_writer(&mut writer, library)?;
         writer.flush()?;
-        writer.get_ref().sync_all()?;
-        fs::rename(tmp, self.folder.join("library.json"))?;
+        drop(writer);
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.folder.join("library.json"))?;
         Ok(())
     }
 }

@@ -443,7 +443,11 @@ impl Desk {
                         cx,
                         ("open", i),
                         "folder-open",
-                        "Voir dans le Finder",
+                        if cfg!(windows) {
+                            "Voir dans l’explorateur"
+                        } else {
+                            "Voir dans le Finder"
+                        },
                         Act::Open(Some(i)),
                     ))
                     .child(tool(

@@ -1,0 +1,261 @@
+// Native companion to the Rust/GPUI client. Stdin and stdout are private
+// pipes. There is no system VPN, network proxy listener or service to install.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"net/url"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
+	"github.com/anacrolix/torrent/storage"
+	"github.com/n0madic/go-openvpn/pkg/netstack"
+)
+
+type command struct {
+	Op     string
+	ID     string
+	Source struct {
+		Magnet  string
+		Torrent []byte
+	}
+}
+
+type counter struct {
+	down, up int64
+	at       time.Time
+}
+
+func (a counter) rates(b counter) (int64, int64) {
+	if a.at.IsZero() || !b.at.After(a.at) {
+		return 0, 0
+	}
+	elapsed := b.at.Sub(a.at).Seconds()
+	return int64(float64(max(0, b.down-a.down)) / elapsed), int64(float64(max(0, b.up-a.up)) / elapsed)
+}
+
+type job struct {
+	t       *torrent.Torrent
+	started time.Time
+	active  bool
+	stats   counter
+	peers   map[string]counter
+}
+
+type event map[string]any
+
+func specFor(c command) (*torrent.TorrentSpec, error) {
+	var spec *torrent.TorrentSpec
+	var err error
+	if c.Source.Magnet != "" {
+		spec, err = torrent.TorrentSpecFromMagnetUri(c.Source.Magnet)
+	} else {
+		mi, e := metainfo.Load(bytes.NewReader(c.Source.Torrent))
+		if e != nil {
+			return nil, e
+		}
+		spec, err = torrent.TorrentSpecFromMetaInfoErr(mi)
+	}
+	if err != nil || spec.InfoHash.HexString() != c.ID {
+		return nil, errors.New("invalid torrent")
+	}
+	// External metadata and web seeds are not required for v1 torrents.
+	spec.Sources = nil
+	spec.Webseeds = nil
+	spec.DhtNodes = nil
+	spec.PeerAddrs = nil
+	for i, tier := range spec.Trackers {
+		allowed := tier[:0]
+		for _, raw := range tier {
+			u, e := url.Parse(raw)
+			if e == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "udp") {
+				allowed = append(allowed, raw)
+			}
+		}
+		spec.Trackers[i] = allowed
+	}
+	return spec, nil
+}
+
+func (j *job) report(id string, now time.Time) (event, bool) {
+	t := j.t
+	if !j.active {
+		select {
+		case <-t.GotInfo():
+			t.DownloadAll()
+			j.active = true
+		default:
+			if now.Sub(j.started) > 180*time.Second {
+				return event{"event": "failed", "id": id}, true
+			}
+			return nil, false
+		}
+	}
+	stats := t.Stats()
+	current := counter{stats.BytesReadData.Int64(), stats.BytesWrittenData.Int64(), now}
+	down, up := j.stats.rates(current)
+	j.stats = current
+	peers := make([]event, 0, stats.ActivePeers)
+	counts := map[string]counter{}
+	for _, p := range t.PeerConns() {
+		address := p.RemoteAddr.String()
+		if _, err := netip.ParseAddrPort(address); err != nil {
+			continue
+		}
+		s := p.Stats()
+		n := counter{s.BytesReadData.Int64(), s.BytesWrittenData.Int64(), now}
+		rx, tx := j.peers[address].rates(n)
+		counts[address] = n
+		peers = append(peers, event{"address": address, "received": n.down, "download": rx, "upload": tx})
+	}
+	j.peers = counts
+	checking := stats.PiecesHashing+stats.PiecesQueuedForHash > 0
+	finished := !checking && t.Complete().Bool()
+	return event{"event": "progress", "id": id, "name": t.Name(), "total": t.Length(), "done": t.BytesCompleted(),
+		"checking": checking, "finished": finished, "peers": peers, "download": down, "upload": up}, finished
+}
+
+func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
+	if len(args) != 4 {
+		return "profile"
+	}
+	root, proto := args[0], args[3]
+	ip, err := netip.ParseAddr(args[1])
+	if err != nil || !ip.Is4() || (proto != "tcp" && proto != "udp") {
+		return "profile"
+	}
+	port, err := strconv.ParseUint(args[2], 10, 16)
+	if err != nil || port == 0 || !in.Scan() || in.Text() != proto || !in.Scan() {
+		return "profile"
+	}
+	profile, err := base64.StdEncoding.DecodeString(in.Text())
+	if err != nil || !in.Scan() {
+		return "profile"
+	}
+	auth, err := base64.StdEncoding.DecodeString(in.Text())
+	if err != nil {
+		return "auth"
+	}
+	vpn, reason := connect(proto, ip, uint16(port), string(profile), string(auth))
+	clear(auth)
+	clear(profile)
+	if reason != "" {
+		return reason
+	}
+	defer vpn.Close()
+	stack, err := netstack.New(vpn)
+	if err != nil || !stack.HasIPv4() {
+		return "setup"
+	}
+	defer stack.Close()
+	files := storage.NewFileByInfoHash(root)
+	defer files.Close()
+	client, err := newTunnel(stack).start(files)
+	if err != nil {
+		return "setup"
+	}
+	defer client.Close()
+	// netstack consumes packets via an ingress handler. A terminal tunnel
+	// read error still reaches this watcher and invalidates the whole session.
+	lost := make(chan struct{})
+	go func() {
+		packet := make([]byte, 65536)
+		for {
+			if _, err := vpn.Tunnel().Read(packet); err != nil {
+				close(lost)
+				return
+			}
+		}
+	}()
+	commands := make(chan command)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		defer close(commands)
+		for in.Scan() {
+			var c command
+			if json.Unmarshal(in.Bytes(), &c) != nil {
+				return
+			}
+			select {
+			case commands <- c:
+			case <-done:
+				return
+			}
+		}
+	}()
+	jobs := map[string]*job{}
+	stop := func(id string) {
+		if j := jobs[id]; j != nil {
+			j.t.Drop()
+			delete(jobs, id)
+		}
+	}
+	tick := time.NewTicker(750 * time.Millisecond)
+	defer tick.Stop()
+	if out.Encode(event{"event": "ready"}) != nil {
+		return ""
+	}
+	started := time.Now()
+	for {
+		select {
+		case <-lost:
+			return "disconnected"
+		case c, ok := <-commands:
+			if !ok || c.Op == "quit" {
+				return ""
+			}
+			switch c.Op {
+			case "stop":
+				stop(c.ID)
+			case "start":
+				stop(c.ID)
+				spec, err := specFor(c)
+				if err == nil {
+					t, _, e := client.AddTorrentSpec(spec)
+					if e == nil {
+						jobs[c.ID] = &job{t: t, started: time.Now()}
+						continue
+					}
+				}
+				if out.Encode(event{"event": "failed", "id": c.ID}) != nil {
+					return ""
+				}
+			}
+		case now := <-tick.C:
+			last := vpn.Stats().LastInbound
+			if last.IsZero() {
+				last = started
+			}
+			if now.Sub(last) > 60*time.Second {
+				return "disconnected"
+			}
+			for id, j := range jobs {
+				progress, finished := j.report(id, now)
+				if progress != nil && out.Encode(progress) != nil {
+					return ""
+				}
+				if finished {
+					stop(id)
+				}
+			}
+		}
+	}
+}
+
+func main() {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(make([]byte, 64*1024), 24*1024*1024)
+	out := json.NewEncoder(os.Stdout)
+	if reason := run(os.Args[1:], in, out); reason != "" {
+		_ = out.Encode(event{"event": "fatal", "reason": reason})
+	}
+}

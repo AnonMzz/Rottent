@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod countries;
 mod engine;
 mod model;
@@ -730,7 +732,7 @@ fn set_dock_icon() {
 }
 
 fn main() -> anyhow::Result<()> {
-    let home = PathBuf::from(std::env::var_os("HOME").expect("Dossier personnel introuvable"));
+    let home = std::env::home_dir().expect("Dossier personnel introuvable");
     let (store, library) = Store::open(&home)?;
     Application::new().with_assets(Art).run(move |cx| {
         #[cfg(target_os = "macos")]
@@ -743,13 +745,14 @@ fn main() -> anyhow::Result<()> {
         theme.caret = rgb(0x694bff).into();
         theme.input = rgb(0xdeddec).into();
         cx.on_action(|_: &Quit, cx| cx.quit());
+        let shortcut = |key: &str| format!("{}-{key}", if cfg!(windows) { "ctrl" } else { "cmd" });
         cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-w", Quit, None),
-            KeyBinding::new("cmd-o", Import, None),
-            KeyBinding::new("cmd-n", NewLink, None),
-            KeyBinding::new("cmd-f", Find, None),
-            KeyBinding::new("cmd-,", Configure, None),
+            KeyBinding::new(&shortcut("q"), Quit, None),
+            KeyBinding::new(&shortcut("w"), Quit, None),
+            KeyBinding::new(&shortcut("o"), Import, None),
+            KeyBinding::new(&shortcut("n"), NewLink, None),
+            KeyBinding::new(&shortcut("f"), Find, None),
+            KeyBinding::new(&shortcut(","), Configure, None),
             KeyBinding::new("escape", Cancel, None),
         ]);
         cx.set_menus(vec![
@@ -783,8 +786,9 @@ fn main() -> anyhow::Result<()> {
                 window_min_size: Some(size(px(850.), px(615.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Rottent".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(21.), px(28.))),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then_some(point(px(21.), px(28.))),
                 }),
                 ..Default::default()
             },

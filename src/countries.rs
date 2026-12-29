@@ -1,6 +1,5 @@
 // Fixed-width, ascending, inclusive IPv4 ranges followed by ISO 3166-1 alpha-2.
 // Lookup never opens a socket or sends an IP address to another service.
-use objc2_foundation::{NSLocale, NSString};
 use std::{collections::HashMap, net::IpAddr, sync::LazyLock};
 
 const DATA: &[u8] = include_bytes!("../data/ipv4.bin");
@@ -54,26 +53,18 @@ pub fn network(address: IpAddr) -> Option<Network> {
     Some(Network { asn, name })
 }
 
-static NAMES: LazyLock<HashMap<&'static str, String>> = LazyLock::new(|| {
-    let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str("fr_FR"));
-    let mut names = HashMap::from([
-        (PRIVATE, "Réseau privé".to_string()),
-        (UNKNOWN, "Pays inconnu".to_string()),
-    ]);
-    for row in DATA.as_chunks::<10>().0 {
-        let code = std::str::from_utf8(&row[8..]).unwrap();
-        names.entry(code).or_insert_with(|| {
-            locale
-                .localizedStringForCountryCode(&NSString::from_str(code))
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| code.to_string())
-        });
-    }
+static NAMES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+    let mut names: HashMap<_, _> = include_str!("../data/fr.tsv")
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .collect();
+    names.insert(PRIVATE, "Réseau privé");
+    names.insert(UNKNOWN, "Pays inconnu");
     names
 });
 
 pub fn name(country: &str) -> &'static str {
-    NAMES.get(country).map_or("Pays inconnu", String::as_str)
+    NAMES.get(country).copied().unwrap_or("Pays inconnu")
 }
 
 pub fn flag(country: &str) -> String {

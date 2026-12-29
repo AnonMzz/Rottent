@@ -2,10 +2,13 @@ use super::Store;
 use crate::vpn::Profile;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Read},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
 };
 use zeroize::Zeroizing;
 
@@ -48,15 +51,22 @@ impl Store {
     }
 
     pub fn credentials(&self, profile: &Profile) -> Result<Option<Credentials>> {
-        let file = match OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(self.folder.join(FILE))
-        {
+        let mut opts = OpenOptions::new();
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        opts.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+        let file = match opts.read(true).open(self.folder.join(FILE)) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             other => other?,
         };
         let meta = file.metadata()?;
+        #[cfg(windows)]
+        ensure!(
+            meta.is_file() && meta.file_attributes() & 0x400 == 0,
+            "Fichier vpn.json non valide."
+        );
+        #[cfg(unix)]
         ensure!(
             meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o077 == 0,
             "Permissions incorrectes pour vpn.json."
@@ -76,6 +86,7 @@ impl Store {
     pub fn save_credentials(&self, credentials: &Credentials) -> Result<()> {
         Profile::validate_login(&credentials.username, &credentials.password)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
+        #[cfg(unix)]
         tmp.as_file()
             .set_permissions(fs::Permissions::from_mode(0o600))?;
         serde_json::to_writer_pretty(tmp.as_file_mut(), credentials)?;
@@ -95,6 +106,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
     #[test]
@@ -125,6 +137,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn credentials_are_private_and_bound_to_the_profile() {
         let home = tempfile::tempdir().unwrap();
         let profile = home.path().join("test.ovpn");

@@ -18,6 +18,9 @@ fn runtime() -> Result<PathBuf> {
     let dir = exe
         .parent()
         .context("Installation de Rottent introuvable.")?;
+    if cfg!(windows) {
+        return Ok(dir.to_owned());
+    }
     if dir.ends_with("Contents/MacOS") {
         return Ok(dir.join("../Resources/Session"));
     }
@@ -83,18 +86,36 @@ fn run(
     let root = root
         .canonicalize()
         .context("Dossier de téléchargement introuvable.")?;
+    #[cfg(not(windows))]
     ensure!(
         dir.join("Image").is_file() && dir.join("guest.gz").is_file(),
         "Moteur intégré manquant. Reconstruis Rottent."
     );
-    let mut child = Process::new(dir.join("RottentSession"))
-        .arg(dir.join("Image"))
-        .arg(dir.join("guest.gz"))
+    #[cfg(not(windows))]
+    let mut process = {
+        let mut p = Process::new(dir.join("RottentSession"));
+        p.arg(dir.join("Image"))
+            .arg(dir.join("guest.gz"))
+            .env_clear();
+        p
+    };
+    #[cfg(windows)]
+    let mut process = {
+        use std::os::windows::process::CommandExt;
+        let exe = dir.join("RottentSession.exe");
+        ensure!(
+            exe.is_file(),
+            "RottentSession.exe est absent. Extrais l’archive complète."
+        );
+        let mut p = Process::new(exe);
+        p.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        p
+    };
+    let mut child = process
         .arg(root)
         .arg(header.server.to_string())
         .arg(header.port.to_string())
         .arg(header.proto)
-        .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -167,6 +188,7 @@ pub fn explain(reason: &str) -> String {
         "virtualization" => {
             "La virtualisation Apple est indisponible. Vérifie la signature de Rottent."
         }
+        "unsupported" => "Profil Windows incompatible. Utilise TUN IPv4, un chiffrement AEAD et tls-crypt ou tls-auth.",
         "auth" => "Identifiants OpenVPN refusés.",
         "cert" => "Le certificat du serveur VPN a été refusé.",
         "timeout" => "Le serveur VPN ne répond pas.",

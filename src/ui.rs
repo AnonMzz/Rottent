@@ -210,7 +210,7 @@ impl Desk {
         let header = row()
             .h(px(68.))
             .px(px(24.))
-            .pl(px(97.))
+            .pl(px(if cfg!(windows) { 24. } else { 97. }))
             .flex_none()
             .gap(px(11.))
             .child(div().w(px(1.)).h(px(20.)).bg(rgb(LINE)).mr(px(10.)))
@@ -286,7 +286,11 @@ impl Desk {
                             cx,
                             "search",
                             if self.search { "close" } else { "search" },
-                            "Rechercher  ⌘F",
+                            if cfg!(windows) {
+                                "Rechercher  Ctrl+F"
+                            } else {
+                                "Rechercher  ⌘F"
+                            },
                             Act::Search,
                         )),
                 )
@@ -687,9 +691,9 @@ impl Desk {
                                         .child(
                                             text(
                                                 if saved {
-                                                    "Enregistrés en clair sur ce Mac"
+                                                    "Enregistrés en clair sur cet appareil"
                                                 } else {
-                                                    "Stockage en clair sur ce Mac"
+                                                    "Stockage en clair sur cet appareil"
                                                 },
                                                 12.5,
                                                 SUB,
