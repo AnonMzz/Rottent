@@ -21,6 +21,17 @@ $base = Join-Path $env:RUNNER_TEMP ("rottent-" + [guid]::NewGuid())
 $store = Join-Path $base 'AppData/Local/Rottent'
 New-Item $store -ItemType Directory -Force | Out-Null
 New-Item screenshots -ItemType Directory -Force | Out-Null
+# Exercise the packaged companion on native Windows before replacing it
+# with the offline preview fixture. No profile, torrent or credentials.
+$session = Join-Path $PWD 'dist/Rottent/RottentSession.exe'
+$rejected = 'invalid' | & $session --direct $base | ConvertFrom-Json
+if ($rejected.event -ne 'fatal' -or $rejected.reason -ne 'profile') {
+    throw 'Direct mode did not reject an invalid handshake'
+}
+$ready = @('direct-v1', '{"op":"quit"}') | & $session --direct $base | ConvertFrom-Json
+if ($ready.event -ne 'ready') { throw "Direct session unavailable ($($ready.reason))" }
+Write-Host 'Direct session started and stopped without a VPN profile'
+
 Copy-Item dist/Rottent/Rottent.exe $base
 rustc --edition 2024 tests/support/preview.rs -o "$base/RottentSession.exe"
 $profilePath = Join-Path $base "demo.ovpn"
