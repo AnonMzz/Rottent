@@ -209,11 +209,10 @@ impl Desk {
             .child(icon("chevron-down", 14., SUB));
         let header = row()
             .h(px(68.))
-            .px(px(24.))
-            .pl(px(if cfg!(windows) { 24. } else { 97. }))
+            .pl(px(33.))
+            .pr(px(24.))
             .flex_none()
             .gap(px(11.))
-            .child(div().w(px(1.)).h(px(20.)).bg(rgb(LINE)).mr(px(10.)))
             .child(text("Rottent", 22., INK).font_weight(FontWeight::EXTRA_BOLD))
             .child(div().flex_1())
             .child(vpn)
@@ -807,8 +806,12 @@ impl Render for Desk {
             })
             .child(div().flex_1().min_h_0().child(body))
             .child(self.footer(cx));
-        row()
-            .track_focus(&self.focus)
+        let frame = row().track_focus(&self.focus);
+        #[cfg(target_os = "macos")]
+        let frame = frame
+            .on_action(|_: &Minimize, window, _| window.minimize_window())
+            .on_action(|_: &FullScreen, window, _| window.toggle_fullscreen());
+        frame
             .relative()
             .size_full()
             .overflow_hidden()

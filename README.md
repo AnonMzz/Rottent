@@ -22,6 +22,8 @@ Sur Windows, le moteur OpenVPN fonctionne dans le processus auxiliaire sans pilo
 
 ⌘F filtre la bibliothèque. Le client peut envoyer des morceaux pendant la réception et arrête le partage une fois le torrent terminé. Le moteur attend un identifiant BitTorrent v1 pour les magnets.
 
+Sur Mac, utilise le menu **Fenêtre** pour réduire l’application (⌘M) ou basculer en plein écran (⌃⌘F). ⌘W et ⌘Q quittent Rottent. Sous Windows, les commandes de fenêtre restent en haut à droite.
+
 ## Reprise automatique
 
 À chaque ouverture, Rottent tente une connexion au dernier profil OpenVPN importé avec les identifiants enregistrés, si le profil en demande. Une fois le tunnel prêt, le moteur vérifie les morceaux présents sur le disque et reprend les téléchargements en cours ou en attente. Les torrents terminés ou en pause restent tels quels.

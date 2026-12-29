@@ -717,6 +717,36 @@ impl Desk {
 actions!(rottent, [Quit, Import, NewLink, Find, Configure, Cancel]);
 
 #[cfg(target_os = "macos")]
+actions!(rottent, [Minimize, FullScreen]);
+
+#[cfg(target_os = "macos")]
+fn hide_window_buttons(window: &Window) {
+    use objc2_app_kit::{NSView, NSWindowButton};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI lends us the live content NSView on the AppKit main thread.
+    // Hide only the buttons so the title bar keeps its native drag and resize behavior.
+    let view = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
+    if let Some(native) = view.window() {
+        for kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = native.standardWindowButton(kind) {
+                button.setHidden(true);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn set_dock_icon() {
     use objc2::{AllocAnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
@@ -753,6 +783,10 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new(&shortcut("n"), NewLink, None),
             KeyBinding::new(&shortcut("f"), Find, None),
             KeyBinding::new(&shortcut(","), Configure, None),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("cmd-m", Minimize, None),
+            #[cfg(target_os = "macos")]
+            KeyBinding::new("ctrl-cmd-f", FullScreen, None),
             KeyBinding::new("escape", Cancel, None),
         ]);
         cx.set_menus(vec![
@@ -772,6 +806,14 @@ fn main() -> anyhow::Result<()> {
                     MenuItem::action("Rechercher", Find),
                 ],
             },
+            #[cfg(target_os = "macos")]
+            Menu {
+                name: "Fenêtre".into(),
+                items: vec![
+                    MenuItem::action("Réduire", Minimize),
+                    MenuItem::action("Basculer en plein écran", FullScreen),
+                ],
+            },
         ]);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -787,12 +829,13 @@ fn main() -> anyhow::Result<()> {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Rottent".into()),
                     appears_transparent: cfg!(target_os = "macos"),
-                    traffic_light_position: cfg!(target_os = "macos")
-                        .then_some(point(px(21.), px(28.))),
+                    traffic_light_position: None,
                 }),
                 ..Default::default()
             },
             move |window, cx| {
+                #[cfg(target_os = "macos")]
+                hide_window_buttons(window);
                 let desk = cx.new(|cx| Desk::new(store, library, window, cx));
                 cx.new(|cx| Root::new(desk, window, cx))
             },
