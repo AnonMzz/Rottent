@@ -34,15 +34,19 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn connect(profile: std::sync::Arc<Profile>, login: Credentials, root: PathBuf) -> Self {
-        Self::spawn(root, move || {
+    pub fn connect(
+        profile: std::sync::Arc<Profile>,
+        login: Credentials,
+        roots: Vec<PathBuf>,
+    ) -> Self {
+        Self::spawn(roots, move || {
             let header = profile.handshake(&login.username, &login.password)?;
             Ok((runtime()?, header))
         })
     }
 
     fn spawn(
-        root: PathBuf,
+        roots: Vec<PathBuf>,
         prepare: impl FnOnce() -> Result<(PathBuf, Handshake)> + Send + 'static,
     ) -> Self {
         let (commands, rx) = mpsc::channel();
@@ -54,7 +58,7 @@ impl Engine {
                 if !matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)) {
                     return Ok(());
                 }
-                run(&dir, &root, header, rx, &tx)
+                run(&dir, &roots, header, rx, &tx)
             })();
             if let Err(e) = result {
                 let _ = tx.send(Event::Fatal {
@@ -78,13 +82,13 @@ impl Drop for Engine {
 
 fn run(
     dir: &Path,
-    root: &Path,
+    roots: &[PathBuf],
     header: Handshake,
     rx: Receiver<Command>,
     tx: &Sender<Event>,
 ) -> Result<()> {
-    let root = root
-        .canonicalize()
+    let (root, previous) = roots
+        .split_first()
         .context("Dossier de téléchargement introuvable.")?;
     #[cfg(not(windows))]
     ensure!(
@@ -116,6 +120,7 @@ fn run(
         .arg(header.server.to_string())
         .arg(header.port.to_string())
         .arg(header.proto)
+        .args(previous)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

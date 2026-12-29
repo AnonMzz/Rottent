@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod catalog;
 mod countries;
 mod engine;
 mod model;
@@ -10,6 +11,7 @@ mod protocol;
 #[path = "../worker/src/rates.rs"]
 mod rates;
 mod reconnect;
+mod search;
 mod ui;
 mod vpn;
 
@@ -65,6 +67,8 @@ enum Filter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
+    Indexer(Option<usize>),
+    Destination,
     Add,
     Vpn,
 }
@@ -74,7 +78,18 @@ enum Act {
     Show(Panel),
     Close,
     Browse(bool),
+    BrowseDestination,
+    ResetDestination,
+    ApplyDestination,
     AddLink,
+    Explore,
+    SelectSource(Option<usize>),
+    SetKind(search::Kind),
+    SaveSource,
+    DeleteSource,
+    Lookup,
+    AddHit(usize),
+    SetGrid(bool),
     Filter(Filter),
     Search,
     Connect,
@@ -98,18 +113,22 @@ struct LoginForm {
     edited: bool,
 }
 
+type Connector = dyn FnMut(Arc<Profile>, Credentials, Vec<PathBuf>) -> Engine;
+
 struct Desk {
     folder: Store,
     library: Library,
     profile: Option<Arc<Profile>>,
     engine: Option<Engine>,
-    connector: Box<dyn FnMut(Arc<Profile>, Credentials, PathBuf) -> Engine>,
+    connector: Box<Connector>,
     reconnect: Option<Reconnect>,
     cat: Entity<Moka>,
     library_scroll: ScrollHandle,
     scroll_gesture: Option<(Point<Pixels>, Instant, ScrollHandle)>,
     filter: Filter,
     panel: Option<Panel>,
+    pending_destination: Option<PathBuf>,
+    catalog: catalog::Catalog,
     search: bool,
     query: Entity<InputState>,
     link: Entity<InputState>,
@@ -130,12 +149,12 @@ impl Desk {
         mut library: Library,
         window: &mut Window,
         cx: &mut Context<Self>,
-        connect: impl FnMut(Arc<Profile>, Credentials, PathBuf) -> Engine + 'static,
+        connect: impl FnMut(Arc<Profile>, Credentials, Vec<PathBuf>) -> Engine + 'static,
     ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window);
         let cat = cx.new(|cx| Moka::new(window, cx));
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Rechercher…"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer…"));
         let link = cx.new(|cx| InputState::new(window, cx).placeholder("magnet:?xt=urn:btih:…"));
         cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
@@ -171,6 +190,7 @@ impl Desk {
         })
         .detach();
         let mut desk = Self {
+            catalog: catalog::Catalog::new(&folder, window, cx),
             folder,
             library,
             profile,
@@ -182,6 +202,7 @@ impl Desk {
             scroll_gesture: None,
             filter: Filter::All,
             panel: None,
+            pending_destination: None,
             search: false,
             query,
             link,
@@ -218,13 +239,9 @@ impl Desk {
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Choisis un profil VPN."))?;
         self.folder.organize(&mut self.library)?;
-        self.folder.ensure_downloads()?;
+        let directories = self.folder.prepare_session(&self.library)?;
         self.remember_profile(&login);
-        self.engine = Some((self.connector)(
-            profile,
-            login,
-            self.folder.downloads.clone(),
-        ));
+        self.engine = Some((self.connector)(profile, login, directories));
         Ok(())
     }
 
@@ -355,6 +372,10 @@ impl Desk {
     }
 
     fn clear_engine(&mut self) {
+        self.catalog.posters.cancel();
+        for job in &mut self.catalog.jobs {
+            job.reply = None;
+        }
         self.reconnect = None;
         if self.engine.take().is_some_and(|e| e.ready) {
             for item in &mut self.library.items {
@@ -387,6 +408,7 @@ impl Desk {
     }
 
     fn poll_at(&mut self, now: Instant, cx: &mut Context<Self>) {
+        self.poll_catalog(cx);
         let Some(engine) = self.engine.as_ref() else {
             // Only the UI poller starts retries. Cancelling leaves no timer task
             // behind that could reconnect a disconnected or replaced profile.
@@ -411,6 +433,18 @@ impl Desk {
         let mut reaction = None;
         for event in events {
             match event {
+                Event::Fetched { request, response } => {
+                    if let Some(reply) = self
+                        .catalog
+                        .jobs
+                        .iter()
+                        .chain(self.catalog.posters.jobs.iter().map(|(_, job)| job))
+                        .find(|job| job.id == request)
+                        .and_then(|job| job.reply.as_ref())
+                    {
+                        let _ = reply.send(response);
+                    }
+                }
                 Event::Ready => {
                     let engine = self.engine.as_mut().unwrap();
                     if engine.ready {
@@ -502,6 +536,9 @@ impl Desk {
         );
         self.library.items.insert(0, item);
         self.start_item(0);
+        self.catalog.cancel();
+        self.catalog.visible = false;
+        self.catalog.editor = None;
         self.search = false;
         self.filter = Filter::All;
         self.login = None;
@@ -537,6 +574,8 @@ impl Desk {
                     self.library.profile_sha256 = Some(p.fingerprint.clone());
                     self.profile = Some(Arc::new(p));
                     self.library.profile = Some(path.clone());
+                    self.catalog.cancel();
+                    self.catalog.editor = None;
                     self.panel = Some(Panel::Vpn);
                     self.show_login(window, cx);
                     self.save();
@@ -565,16 +604,124 @@ impl Desk {
         self.message = None;
         let mut reaction = None;
         match action {
+            Act::Explore => {
+                self.catalog.visible = !self.catalog.visible;
+                self.transition += 1;
+                if self.catalog.visible && !self.catalog.sources.is_empty() {
+                    self.catalog.query.update(cx, |s, cx| s.focus(window, cx));
+                } else {
+                    self.catalog.cancel();
+                    self.focus.focus(window);
+                }
+            }
+            Act::SelectSource(source) => {
+                self.catalog.reset(source);
+                self.catalog.query.update(cx, |s, cx| s.focus(window, cx));
+            }
+            Act::SetKind(kind) => {
+                if let Some(editor) = &mut self.catalog.editor {
+                    editor.kind = kind;
+                }
+            }
+            Act::SaveSource | Act::DeleteSource => {
+                if let Err(e) = self.change_source(matches!(action, Act::DeleteSource), window, cx)
+                {
+                    self.message = Some(e.to_string());
+                }
+            }
+            Act::SetGrid(grid) => {
+                if self.catalog.grid != grid {
+                    self.catalog.grid = grid;
+                    self.catalog.posters.cancel();
+                    self.catalog.scroll = UniformListScrollHandle::new();
+                }
+            }
+            Act::Lookup => {
+                if let Err(e) = self.lookup(cx) {
+                    self.message = Some(e.to_string());
+                }
+            }
+            Act::AddHit(i) => {
+                if let Err(e) = self.add_hit(i) {
+                    self.message = Some(e.to_string());
+                } else {
+                    self.focus.focus(window);
+                    if !self.catalog.visible {
+                        reaction = Some(Mood::Joy);
+                    }
+                }
+            }
             Act::Show(panel) => {
+                self.pending_destination = None;
+                self.catalog.editor = None;
+                if self.catalog.adding.is_some() {
+                    self.catalog.cancel();
+                }
                 if panel == Panel::Vpn && self.panel != Some(panel) {
                     self.show_login(window, cx);
                 }
                 self.panel = Some(panel);
                 self.transition += 1;
                 self.focus.focus(window);
+                if let Panel::Indexer(index) = panel {
+                    self.login = None;
+                    self.catalog.edit(index, window, cx);
+                }
                 if panel == Panel::Add {
                     self.login = None;
                     self.link.update(cx, |s, cx| s.focus(window, cx));
+                }
+            }
+            Act::BrowseDestination => {
+                let selection = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: false,
+                    prompt: Some("Choisir ce dossier".into()),
+                });
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = selection.await;
+                    let _ = this.update(cx, |desk, cx| {
+                        if desk.panel != Some(Panel::Destination) {
+                            return;
+                        }
+                        match result {
+                            Ok(Ok(Some(mut paths))) => desk.pending_destination = paths.pop(),
+                            Ok(Ok(None)) => return,
+                            _ => {
+                                desk.message =
+                                    Some("Impossible d’ouvrir le sélecteur de dossier.".into())
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Act::ResetDestination => {
+                self.pending_destination = Some(self.folder.default_root.clone());
+            }
+            Act::ApplyDestination => {
+                let Some(root) = self.pending_destination.clone().filter(|root| {
+                    self.panel == Some(Panel::Destination) && *root != self.folder.root
+                }) else {
+                    return;
+                };
+                if let Err(e) = self.folder.set_destination(&mut self.library, root) {
+                    self.message = Some(e.to_string());
+                } else {
+                    self.pending_destination = None;
+                    self.panel = None;
+                    self.focus.focus(window);
+                    if self.session_pending_or_connected() {
+                        // The guest's shared folders are fixed at boot.
+                        self.clear_engine();
+                        if let Err(e) = self.start_saved_session() {
+                            self.vpn_error(format!(
+                                "Dossier enregistré. Reconnexion impossible. {e}"
+                            ));
+                        }
+                    }
                 }
             }
             Act::Browse(vpn) => {
@@ -604,8 +751,15 @@ impl Desk {
                 }
             }
             Act::Close => {
+                self.pending_destination = None;
+                self.catalog.editor = None;
                 if self.panel.take().is_none() {
-                    self.search = false;
+                    if self.catalog.visible {
+                        self.catalog.visible = false;
+                        self.catalog.cancel();
+                    } else {
+                        self.search = false;
+                    }
                 }
                 self.focus.focus(window);
                 self.login = None;
@@ -732,7 +886,10 @@ impl Desk {
     }
 }
 
-actions!(rottent, [Quit, Import, NewLink, Find, Configure, Cancel]);
+actions!(
+    rottent,
+    [Quit, Import, NewLink, Find, Explore, Configure, Cancel]
+);
 
 #[cfg(target_os = "macos")]
 actions!(rottent, [Minimize, FullScreen]);
@@ -810,6 +967,7 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new(&shortcut("o"), Import, None),
             KeyBinding::new(&shortcut("n"), NewLink, None),
             KeyBinding::new(&shortcut("f"), Find, None),
+            KeyBinding::new(&shortcut("k"), Explore, None),
             KeyBinding::new(&shortcut(","), Configure, None),
             #[cfg(target_os = "macos")]
             KeyBinding::new("cmd-m", Minimize, None),
@@ -831,7 +989,8 @@ fn main() -> anyhow::Result<()> {
                 items: vec![
                     MenuItem::action("Ajouter un torrent…", NewLink),
                     MenuItem::action("Ouvrir un fichier…", Import),
-                    MenuItem::action("Rechercher", Find),
+                    MenuItem::action("Rechercher des torrents", Explore),
+                    MenuItem::action("Filtrer la bibliothèque", Find),
                 ],
             },
             #[cfg(target_os = "macos")]
@@ -932,8 +1091,8 @@ mod tests {
                     assert_eq!(profile.fingerprint, loaded.fingerprint);
                     assert_eq!(login.username, "test");
                     assert_eq!(*login.password, "fixture");
-                    assert_eq!(root, downloads);
-                    assert!(root.is_dir());
+                    assert_eq!(root, [downloads.canonicalize().unwrap()]);
+                    assert!(root[0].is_dir());
                     engine.take().expect("unexpected second connection")
                 })
             });
@@ -1010,6 +1169,10 @@ mod tests {
         };
         click(cx, "moka");
         cx.update(|_, cx| assert!(desk.read(cx).cat.read(cx).is_petted()));
+        click(cx, "destination");
+        cx.update(|_, cx| assert!(desk.read(cx).panel == Some(Panel::Destination)));
+        assert!(cx.debug_bounds("choose-destination").is_some());
+        click(cx, "close");
         click(cx, "vpn");
         cx.update(|_, cx| assert!(desk.read(cx).panel == Some(Panel::Vpn)));
         click(cx, "close");

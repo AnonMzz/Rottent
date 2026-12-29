@@ -51,6 +51,14 @@ fn main() -> io::Result<()> {
         for mut c in tracker.incoming().flatten() {
             let mut buf = [0; 8192];
             let _ = c.read(&mut buf);
+            if buf.starts_with(b"GET /indexer/api?t=search&q=demo ") {
+                let _ = c.write_all(b"HTTP/1.0 200 OK\r\n\r\n<rss><channel/></rss>");
+                continue;
+            }
+            if buf.starts_with(b"GET /download ") {
+                let _ = c.write_all(b"HTTP/1.0 302 Found\r\nLocation: /file.torrent\r\n\r\n");
+                continue;
+            }
             let _ = c.write_all(
                 b"HTTP/1.0 200 OK\r\n\r\nd8:intervali30e5:peers6:\x0a\x2c\x00\x01\x1a\xe1e",
             );

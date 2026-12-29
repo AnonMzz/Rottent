@@ -43,6 +43,9 @@ pub struct Item {
     pub finished: bool,
     pub total: u64,
     pub done: u64,
+    // Pinned with the first folder allocation. Older entries used the system default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<PathBuf>,
     #[serde(default)]
     location: Option<Location>,
     #[cfg(windows)]
@@ -69,6 +72,7 @@ impl Item {
             finished: false,
             total,
             done: 0,
+            destination: None,
             location: None,
             #[cfg(windows)]
             legacy_layout: false,
@@ -104,8 +108,17 @@ impl Item {
                 .is_some_and(|s| s.eq_ignore_ascii_case("torrent")),
             "Choisis un fichier .torrent ou .ovpn."
         );
-        let bytes = read_limited(path, 16 * 1024 * 1024)?;
-        let meta = torrent_from_bytes(&bytes).context("Fichier .torrent illisible.")?;
+        let bytes = read_limited(path, crate::protocol::MAX_TORRENT as u64)?;
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        Self::from_torrent(&bytes, name)
+    }
+
+    pub fn from_torrent(bytes: &[u8], fallback: Option<String>) -> Result<Self> {
+        ensure!(
+            bytes.len() <= crate::protocol::MAX_TORRENT,
+            "Fichier trop volumineux."
+        );
+        let meta = torrent_from_bytes(bytes).context("Fichier .torrent illisible.")?;
         let info = meta.info.data;
         let size = info.piece_length as u64;
         let total = match (&info.files, info.length) {
@@ -127,14 +140,11 @@ impl Item {
             !validated.iter_file_details().any(|f| f.attrs().symlink),
             "Le torrent contient un lien symbolique."
         );
-        let name = validated
-            .name()
-            .map(|s| s.into_owned())
-            .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()));
+        let name = validated.name().map(|s| s.into_owned()).or(fallback);
         Ok(Self::new(
             meta.info_hash.as_string(),
             name,
-            Source::Torrent(BASE64_STANDARD.encode(&bytes)),
+            Source::Torrent(BASE64_STANDARD.encode(bytes)),
             total,
         ))
     }
@@ -199,6 +209,8 @@ pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
     pub items: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    destination: Option<PathBuf>,
     #[serde(default)]
     legacy_checked: bool,
     pub profile: Option<PathBuf>,
@@ -211,6 +223,8 @@ pub struct Library {
 pub struct Store {
     pub downloads: PathBuf,
     pub root: PathBuf,
+    pub default_root: PathBuf,
+    session_dirs: Vec<PathBuf>,
     legacy: PathBuf,
     folder: PathBuf,
     _lock: File,
@@ -239,8 +253,7 @@ impl Store {
         } else {
             documents
         };
-        let root = documents.join("Rotten");
-        let downloads = root.join("En cours");
+        let default_root = documents.join("Rotten");
         private_dir(&folder)?;
         let mut options = OpenOptions::new();
         #[cfg(unix)]
@@ -270,10 +283,16 @@ impl Store {
                 .all(|i| i.id.len() == 40 && i.id.bytes().all(|b| b.is_ascii_hexdigit())),
             "Identifiant de téléchargement incorrect."
         );
+        let root = library
+            .destination
+            .clone()
+            .unwrap_or_else(|| default_root.clone());
         Ok((
             Self {
-                downloads,
+                downloads: root.join("En cours"),
                 root,
+                default_root,
+                session_dirs: Vec::new(),
                 legacy: home.join("Downloads/Rottent"),
                 folder,
                 _lock: lock,

@@ -17,16 +17,40 @@ Sur Windows, le moteur OpenVPN fonctionne dans le processus auxiliaire sans pilo
 
 1. Quitte toute version déjà ouverte puis lance Rottent.
 2. Clique sur le bouton VPN ou utilise ⌘, pour importer un profil `.ovpn`. Renseigne tes identifiants si le profil en demande. Tu peux cliquer sur **Enregistrer** sans te connecter. **Se connecter** enregistre également les deux champs avant de démarrer la session.
-3. Ajoute un lien magnet avec ⌘N ou un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque le tunnel est prêt.
-4. Clique sur **Documents/Rotten** pour voir tous les transferts ou sur le dossier d’une carte pour ouvrir directement les fichiers de ce torrent. Retirer un torrent conserve ses fichiers.
+3. Utilise **Rechercher** (⌘K), ajoute un lien magnet avec ⌘N ou ouvre un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque le tunnel est prêt.
+4. Clique sur le dossier en bas à droite pour ouvrir la destination actuelle ou sur **Modifier** pour la changer. Le dossier d’une carte ouvre les fichiers de ce torrent. Retirer un torrent conserve ses fichiers.
 
 ⌘F filtre la bibliothèque. Le client peut envoyer des morceaux pendant la réception et arrête le partage une fois le torrent terminé. Le moteur attend un identifiant BitTorrent v1 pour les magnets.
 
 Sur Mac, utilise le menu **Fenêtre** pour réduire l’application (⌘M) ou basculer en plein écran (⌃⌘F). ⌘W et ⌘Q quittent Rottent. Sous Windows, les commandes de fenêtre restent en haut à droite.
 
+## Rechercher des torrents
+
+Ouvre **Rechercher** avec ⌘K sur Mac ou Ctrl+K sur Windows. Clique sur **Ajouter une source**. Rottent ne fournit aucun indexeur par défaut.
+
+- Pour **Torznab**, colle l’URL complète de l’API et, si nécessaire, sa clé. Pour une instance [Jackett](https://github.com/Jackett/Jackett#api-usage) sur cet ordinateur, l’adresse de recherche agrégée peut être `http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api`. Tu peux aussi coller l’URL Torznab d’un indexeur Prowlarr. Une clé présente dans le paramètre `apikey` est reprise si le champ dédié est vide. Rottent envoie les mots-clés aux indexeurs Torznab sélectionnés.
+- Pour **RSS**, colle l’URL du flux complet, y compris les paramètres d’accès éventuels. Rottent récupère le flux et filtre les titres sur cet appareil. Tous les mots saisis doivent être présents, dans n’importe quel ordre. Seules les entrées encore présentes dans le flux sont consultables.
+
+Enregistre jusqu’à huit sources. Choisis une source à gauche ou garde **Toutes les sources**, saisis ta recherche puis appuie sur Entrée. Laisse le champ vide pour demander les nouveautés. Le bouton de réglage à droite d’une source permet de la modifier ou de la supprimer.
+
+Rottent affiche jusqu’à 100 résultats par source, regroupe les doublons par empreinte ou lien et classe les résultats par nombre de seeders. Les flèches ↑ et ↓ indiquent les seeders et les leechers lorsque la source les fournit. Clique sur **Ajouter** pour importer le magnet v1 ou récupérer le fichier `.torrent`. Le moteur vérifie le fichier avant de l’ajouter. Les résultats restent en mémoire pendant la session.
+
+**Affiches et couvertures.** La grille montre les images fournies par les flux RSS et Torznab. Survole une carte pour lire le nom complet de la version. Les deux boutons en haut à droite permettent de basculer entre la grille et la liste détaillée. La liste ne lance aucune requête d’image.
+
+- Si une affiche manque et que le flux indique un identifiant IMDb, la grille demande automatiquement l’image à [MetaHub](https://github.com/Stremio/stremio-addon-guide/blob/master/docs/step3.md) avec cet identifiant. Si aucune image n’est disponible, la carte affiche l’initiale du titre.
+- Les images distantes passent par le VPN intégré. La grille charge les images visibles en arrière-plan et en conserve jusqu’à 48 en mémoire. Les formats acceptés sont JPEG, PNG et WebP.
+
+**Réseau et confidentialité.** Les sources marquées **Local** utilisent directement `localhost`, une adresse de boucle locale ou une adresse IPv4 privée explicite. Ces requêtes sont possibles hors VPN. En HTTP, l’URL et la clé circulent en clair sur le réseau local. Le trafic sortant de Jackett ou de Prowlarr dépend de sa propre configuration. Les autres sources et les liens distants exigent HTTPS et passent par le VPN intégré. Un flux ne peut pas rediriger Rottent vers un autre service local. Les transferts BitTorrent attendent toujours le VPN.
+
+Les URL et clés sont enregistrées **en clair** dans `indexers.json`, dans le même dossier privé que `vpn.json`. Évite de partager ce fichier. Rottent ne sauvegarde pas l’historique des recherches. Les magnets et les métadonnées des torrents ajoutés peuvent contenir des liens privés.
+
 ## Où sont les fichiers ?
 
-Rottent utilise le dossier Documents de ton compte. Les dossiers portent le titre du torrent et les fichiers gardent leurs noms et leur arborescence.
+Pour choisir la destination, clique sur **Modifier** en bas à droite, puis **Parcourir…**. Sélectionne un dossier et clique sur **Appliquer**. Le bouton **Par défaut** permet de revenir à **Documents/Rotten**. Si le VPN est actif, **Appliquer et reconnecter** le relance pour prendre en compte le changement.
+
+Le choix est conservé au redémarrage. Rottent crée **En cours** et **Terminés** directement dans le dossier choisi. Les transferts qui n’ont pas encore commencé utilisent cette destination. Les téléchargements déjà commencés, en pause ou terminés conservent leurs fichiers à leur emplacement initial. Pour reprendre sur un disque externe débranché, rebranche-le, reconnecte le VPN et relance le transfert si nécessaire.
+
+Par défaut, Rottent utilise le dossier Documents de ton compte. Les dossiers portent le titre du torrent et les fichiers gardent leurs noms et leur arborescence.
 
 ```text
 Documents/
@@ -81,7 +105,7 @@ La courbe retrace le débit reçu récemment. Le temps restant est une estimatio
 
 Le pays et l’opérateur sont estimés localement à partir des bases IPv4 [user-country et origin-asn de sapics](https://github.com/sapics/ip-location-db) sous [licence PDDL 1.0](https://opendatacommons.org/licenses/pddl/1-0/). Ils décrivent le réseau de l’adresse visible, qui peut appartenir à un hébergeur ou à un VPN. Il n’y a aucun appel à un service de géolocalisation lors des transferts. Les relevés de pairs restent en mémoire.
 
-Moka est dessiné en temps réel dans `src/moka.rs`. Passe le pointeur sur lui pour le voir baisser ses lunettes ou clique dessus pour le faire réagir.
+Moka suit le pointeur des yeux et de la tête, y compris dans le bandeau des transferts. Survole-le au repos pour le voir essayer d’attraper le curseur. Clique sur lui pour qu’il te salue. Après quelques secondes sans mouvement, il peut s’assoupir.
 
 ## Portée du VPN
 
@@ -89,7 +113,7 @@ Le coupe-circuit concerne le moteur BitTorrent de Rottent. Les autres applicatio
 
 - Utilise un profil autonome OpenVPN TUN, IPv4, TCP ou UDP, avec un bloc `<ca>`. Les clés et certificats doivent être intégrés. Les scripts, les fichiers de clés externes et certaines options avancées ne sont pas pris en charge.
 - Rottent retient le premier serveur `remote`. Si le profil contient un nom de domaine, le système le résout avant le tunnel. Un profil avec une adresse IPv4 explicite évite cette résolution.
-- Sur macOS, un auxiliaire Swift utilise le [framework Virtualization d’Apple](https://developer.apple.com/documentation/virtualization) pour démarrer une machine Linux temporaire avec deux processeurs virtuels et 512 Mio de mémoire. Elle n’a aucune carte réseau virtuelle. Seul le dossier de téléchargement est partagé. Les paramètres et secrets de connexion transitent par un canal virtio privé et sont placés en mémoire dans la machine temporaire.
+- Sur macOS, un auxiliaire Swift utilise le [framework Virtualization d’Apple](https://developer.apple.com/documentation/virtualization) pour démarrer une machine Linux temporaire avec deux processeurs virtuels et 512 Mio de mémoire. Elle n’a aucune carte réseau virtuelle. Seuls les dossiers « En cours » de la destination choisie et des transferts à reprendre sont partagés. Les paramètres et secrets de connexion transitent par un canal virtio privé et sont placés en mémoire dans la machine temporaire.
 - Un second canal virtio relaie les paquets OpenVPN vers une adresse IPv4, un port et un protocole choisis avant le démarrage. La machine invitée ne choisit pas d’autre destination. Son pare-feu nftables réserve la boucle locale aux processus privilégiés. Le moteur BitTorrent s’exécute sans privilèges après validation du tunnel. Sa seule sortie IP autorisée est `tun0`. IPv6 est désactivé sur les interfaces. Le DNS du moteur utilise `1.1.1.1` via ce tunnel.
 - Sous Windows, `RottentSession.exe` est un auxiliaire natif compilé en Go. [go-openvpn](https://github.com/n0madic/go-openvpn) ouvre le tunnel et [gVisor](https://github.com/google/gvisor) fournit une pile TCP/IP en mémoire. Les connexions aux pairs, aux trackers et au DHT de [torrent](https://github.com/anacrolix/torrent) passent par cette pile. Le résolveur du moteur contacte `1.1.1.1` dans le tunnel. Les sources web, UPnP et la découverte locale sont désactivés. Le blocage repose sur la configuration des transports internes au moteur, sans modification du pare-feu Windows.
 - À la perte de la connexion, les transferts s’interrompent. Aucun mode direct n’est prévu. Le test local vérifie une coupure simulée et ne garantit pas tous les scénarios de défaillance.
@@ -100,11 +124,11 @@ Le workflow [Release](.github/workflows/release.yml) compile les deux plateforme
 
 ```sh
 git push origin main
-git tag v0.4.2
-git push origin v0.4.2
+git tag v0.4.3
+git push origin v0.4.3
 ```
 
-Un tag comme `v0.4.2-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
+Un tag comme `v0.4.3-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
 
 ## Construire et vérifier
 
@@ -129,7 +153,7 @@ open dist/Rottent.app
 
 Lance les tests après la construction. Les tests GPUI rouvrent une bibliothèque temporaire et vérifient que seuls les transferts actifs démarrent après confirmation du tunnel.
 
-Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet macOS. Il démarre un deuxième environnement temporaire qui contient un serveur OpenVPN, un tracker et un pair locaux, avec des certificats et des identifiants de test. Il vérifie l’authentification, les débits et l’intégrité du fichier. En TCP, il redémarre le moteur pendant le téléchargement. Le pair ne propose ensuite que les morceaux manquants pour vérifier la réutilisation des données sur disque. En UDP, le script lance aussi le test GPUI de reconnexion, ignoré par un simple `cargo test`. Une sonde de test coupe `tun0` en plein transfert et contrôle le blocage des sorties directes. GPUI attend ensuite le nouveau tunnel et reprend la file avec le moteur du paquet macOS. La sonde est absente de l’application livrée.
+Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet macOS. Il démarre un deuxième environnement temporaire qui contient un serveur OpenVPN, un tracker et un pair locaux, avec des certificats et des identifiants de test. Il vérifie l’authentification, la récupération d’un flux et d’une redirection via le tunnel, les débits et l’intégrité du fichier. En TCP, il redémarre le moteur pendant le téléchargement. Le pair ne propose ensuite que les morceaux manquants pour vérifier la réutilisation des données sur disque. En UDP, le script lance aussi le test GPUI de reconnexion, ignoré par un simple `cargo test`. Une sonde de test coupe `tun0` en plein transfert et contrôle le blocage des sorties directes. GPUI attend ensuite le nouveau tunnel et reprend la file avec le moteur du paquet macOS. La sonde est absente de l’application livrée.
 
 ```sh
 tests/run.sh

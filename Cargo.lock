@@ -5035,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "rottent"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -5044,20 +5044,25 @@ dependencies = [
  "gpui",
  "gpui-component",
  "gpui-component-assets",
+ "image",
  "libc",
  "librqbit-core",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "raw-window-handle",
+ "regex",
+ "roxmltree 0.20.0",
  "rust-embed",
  "rustix 1.1.7",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tokio",
  "url",
  "windows-sys 0.61.2",
+ "zed-reqwest",
  "zeroize",
 ]
 

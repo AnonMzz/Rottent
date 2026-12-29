@@ -95,31 +95,9 @@ impl Store {
     }
 
     pub fn credentials(&self, profile: &Profile) -> Result<Option<Credentials>> {
-        let mut opts = OpenOptions::new();
-        #[cfg(unix)]
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        #[cfg(windows)]
-        opts.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
-        let file = match opts.read(true).open(self.folder.join(FILE)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            other => other?,
+        let Some(record): Option<Credentials> = self.read_private(FILE, 8192)? else {
+            return Ok(None);
         };
-        let meta = file.metadata()?;
-        #[cfg(windows)]
-        ensure!(
-            meta.is_file() && meta.file_attributes() & 0x400 == 0,
-            "Fichier vpn.json non valide."
-        );
-        #[cfg(unix)]
-        ensure!(
-            meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o077 == 0,
-            "Permissions incorrectes pour vpn.json."
-        );
-        let mut bytes = Zeroizing::new(Vec::new());
-        file.take(8193).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 8192, "Configuration VPN trop volumineuse.");
-        let record: Credentials =
-            serde_json::from_slice(&bytes).context("Fichier vpn.json illisible.")?;
         if profile.fingerprint != record.profile_sha256 || !profile.auth {
             return Ok(None);
         }
@@ -129,13 +107,50 @@ impl Store {
 
     pub fn save_credentials(&self, credentials: &Credentials) -> Result<()> {
         Profile::validate_login(&credentials.username, &credentials.password)?;
+        self.write_private(FILE, credentials)
+    }
+
+    pub(crate) fn read_private<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+        max: u64,
+    ) -> Result<Option<T>> {
+        let mut opts = OpenOptions::new();
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        opts.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+        let file = match opts.read(true).open(self.folder.join(name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let meta = file.metadata()?;
+        #[cfg(windows)]
+        ensure!(
+            meta.is_file() && meta.file_attributes() & 0x400 == 0,
+            "Fichier {name} non valide."
+        );
+        #[cfg(unix)]
+        ensure!(
+            meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o077 == 0,
+            "Permissions incorrectes pour {name}."
+        );
+        let mut bytes = Zeroizing::new(Vec::new());
+        file.take(max + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= max, "Fichier {name} trop volumineux.");
+        Ok(Some(
+            serde_json::from_slice(&bytes).with_context(|| format!("Fichier {name} illisible."))?,
+        ))
+    }
+
+    pub(crate) fn write_private(&self, name: &str, value: &impl Serialize) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
         #[cfg(unix)]
         tmp.as_file()
             .set_permissions(fs::Permissions::from_mode(0o600))?;
-        serde_json::to_writer_pretty(tmp.as_file_mut(), credentials)?;
+        serde_json::to_writer_pretty(tmp.as_file_mut(), value)?;
         tmp.as_file().sync_all()?;
-        tmp.persist(self.folder.join(FILE))?;
+        tmp.persist(self.folder.join(name))?;
         Ok(())
     }
 

@@ -23,9 +23,13 @@ import (
 )
 
 type command struct {
+	Request   uint64
+	URL       string
+	Torrent   bool
 	Op        string
 	ID        string
 	Directory string
+	Volume    uint
 	Legacy    bool
 	Source    struct {
 		Magnet  string
@@ -153,10 +157,11 @@ func (j *job) report(id string, now time.Time) (event, bool) {
 }
 
 func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
-	if len(args) != 4 {
+	if len(args) < 4 {
 		return "profile"
 	}
 	root, proto := args[0], args[3]
+	roots := append([]string{root}, args[4:]...)
 	ip, err := netip.ParseAddr(args[1])
 	if err != nil || !ip.Is4() || (proto != "tcp" && proto != "udp") {
 		return "profile"
@@ -187,7 +192,8 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 	defer stack.Close()
 	files := storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: root})
 	defer files.Close()
-	client, err := newTunnel(stack).start(files)
+	network := newTunnel(stack)
+	client, err := network.start(files)
 	if err != nil {
 		return "setup"
 	}
@@ -204,6 +210,7 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 			}
 		}
 	}()
+	responses := make(chan event)
 	commands := make(chan command)
 	done := make(chan struct{})
 	defer close(done)
@@ -239,18 +246,30 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 		select {
 		case <-lost:
 			return "disconnected"
+		case response := <-responses:
+			if out.Encode(response) != nil {
+				return ""
+			}
 		case c, ok := <-commands:
 			if !ok || c.Op == "quit" {
 				return ""
 			}
 			switch c.Op {
+			case "fetch":
+				go func(c command) {
+					result := event{"event": "fetched", "request": c.Request, "response": network.fetch(c)}
+					select {
+					case responses <- result:
+					case <-done:
+					}
+				}(c)
 			case "stop":
 				stop(c.ID)
 			case "start":
 				stop(c.ID)
 				spec, err := specFor(c)
-				if err == nil {
-					if store, err := jobStorage(root, c); err == nil {
+				if err == nil && c.Volume < uint(len(roots)) {
+					if store, err := jobStorage(roots[c.Volume], c); err == nil {
 						spec.Storage = store
 						t, _, e := client.AddTorrentSpec(spec)
 						if e == nil {

@@ -15,11 +15,19 @@ pub enum Command {
         id: String,
         source: Source,
         directory: String,
+        // Index in the fixed set of working folders shared at session startup.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<usize>,
         #[cfg(windows)]
         legacy: bool,
     },
     Stop {
         id: String,
+    },
+    Fetch {
+        request: u64,
+        url: String,
+        torrent: bool,
     },
     Ping,
     Quit,
@@ -42,6 +50,7 @@ pub struct Progress {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     Ready,
+    Fetched { request: u64, response: WebResponse },
     Progress(Progress),
     Failed { id: String },
     Fatal { reason: String },
@@ -54,3 +63,25 @@ pub struct Peer {
     pub download: Option<u64>,
     pub upload: Option<u64>,
 }
+
+// One hop only. Redirects (including magnet: locations) go back to the UI
+// for validation and routing. Never send raw HTTP errors containing API keys.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebResponse {
+    Data(String),
+    Redirect(String),
+    Status(u16),
+    TooLarge,
+    Timeout,
+    Unavailable,
+}
+
+impl std::fmt::Debug for WebResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WebResponse [redacted]")
+    }
+}
+
+pub const MAX_FEED: usize = 4 * 1024 * 1024;
+pub const MAX_TORRENT: usize = 16 * 1024 * 1024;

@@ -9,9 +9,12 @@ const WHITE: u32 = 0xffffff;
 const INK: u32 = 0x090a1b;
 const NEON: u32 = 0x5effd6;
 const LILAC: u32 = 0xbaacff;
+const EYES: Point<f32> = point(278.5, 108.);
+const PAW: Point<f32> = point(305., 287.);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mood {
+    #[default]
     Nap,
     Watching,
     Connecting,
@@ -28,10 +31,7 @@ pub struct Moka {
     pub mood: Mood,
     pub compact: bool,
     hover: bool,
-    energy: f32,
-    gait: f32,
-    phase: f32,
-    gaze: (f32, f32),
+    animation: Animation,
 }
 
 impl Moka {
@@ -46,7 +46,11 @@ impl Moka {
                             return 200;
                         }
                         cx.notify();
-                        if cat.mood == Mood::Nap && !cat.hover && cat.reaction.is_none() {
+                        if cat.mood == Mood::Nap
+                            && !cat.hover
+                            && cat.animation.pose.attention < 0.02
+                            && cat.reaction.is_none()
+                        {
                             30
                         } else {
                             16
@@ -67,10 +71,7 @@ impl Moka {
             compact: false,
             mood: Mood::Nap,
             hover: false,
-            energy: 0.,
-            gait: 0.,
-            phase: 0.,
-            gaze: (0., 0.),
+            animation: Animation::default(),
         }
     }
 
@@ -82,9 +83,31 @@ impl Moka {
     pub fn is_petted(&self) -> bool {
         matches!(self.reaction, Some((Mood::Pet, _)))
     }
+
+    fn frame(&mut self, cursor: Option<Point<f32>>) -> Pose {
+        let now = Instant::now();
+        let t = (now - self.start).as_secs_f32();
+        let dt = (now - self.last).as_secs_f32().min(0.06);
+        self.last = now;
+        self.reaction = self
+            .reaction
+            .filter(|&(_, start)| (now - start).as_secs_f32() <= 2.3);
+        let (mood, age) = self
+            .reaction
+            .map(|(m, start)| (m, (now - start).as_secs_f32()))
+            .unwrap_or((self.mood, 0.));
+        self.animation.advance(t, dt, mood, age, cursor, self.hover)
+    }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Default)]
+struct Animation {
+    cursor: Option<Point<f32>>,
+    last_move: f32,
+    pose: Pose,
+}
+
+#[derive(Clone, Copy, Default)]
 struct Pose {
     t: f32,
     age: f32,
@@ -92,52 +115,96 @@ struct Pose {
     attention: f32,
     gait: f32,
     phase: f32,
-    gaze: (f32, f32),
+    gaze: Point<f32>,
+    head: Point<f32>,
+    paw: Point<f32>,
+    sleep: f32,
+    sparks: [Option<(Point<f32>, f32)>; 5],
 }
 
-impl Render for Moka {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = self.start.elapsed().as_secs_f32();
-        let dt = self.last.elapsed().as_secs_f32().min(0.06);
-        self.last = Instant::now();
-        let (mut mood, age) = self
-            .reaction
-            .map(|(m, start)| (m, start.elapsed().as_secs_f32()))
-            .unwrap_or((self.mood, 99.));
-        if age > 2.3 {
-            self.reaction = None;
-            mood = self.mood;
+impl Animation {
+    fn advance(
+        &mut self,
+        t: f32,
+        dt: f32,
+        mood: Mood,
+        age: f32,
+        cursor: Option<Point<f32>>,
+        hover: bool,
+    ) -> Pose {
+        let p = &mut self.pose;
+        p.t = t;
+        p.mood = mood;
+        p.age = age;
+        let ease = |rate: f32| 1. - (-dt * rate).exp();
+        let over = hover && cursor.is_some();
+        if cursor != self.cursor {
+            self.last_move = t;
+            self.cursor = cursor;
+            if let Some(at) = cursor
+                && over
+                && mood != Mood::Alarm
+                && p.sparks[0].is_none_or(|(prev, time)| {
+                    t - time > 0.34
+                        || (t - time > 0.04 && (prev.x - at.x).hypot(prev.y - at.y) > 8.)
+                })
+            {
+                p.sparks.rotate_right(1);
+                p.sparks[0] = Some((at, t));
+            }
         }
-        let follow = 1. - (-dt * 9.).exp();
-        self.energy += ((self.hover as u8 as f32) - self.energy) * follow;
+        let idle = t - self.last_move;
+        let tracking = cursor.is_some() && (over || idle < 2.4);
+        let sleeping = mood == Mood::Nap && !over && idle > 6.;
+        p.sleep += (u8::from(sleeping) as f32 - p.sleep) * ease(if sleeping { 2. } else { 14. });
+        let peek = matches!(mood, Mood::Joy | Mood::Pet) || (tracking && mood != Mood::Alarm);
+        p.attention += (u8::from(peek) as f32 - p.attention) * ease(if peek { 12. } else { 6. });
+
+        // A soft radius around the bridge of the glasses avoids sudden flips
+        // when the pointer crosses the face. The eyes lead the heavier head.
+        let aim = if let Some(at) = cursor.filter(|_| tracking) {
+            let d = at - EYES;
+            d / d.x.hypot(d.y).hypot(44.)
+        } else if mood == Mood::Connecting {
+            point((t * 3.).sin(), -0.65)
+        } else {
+            Point::default()
+        };
+        p.gaze += (aim - p.gaze) * ease(23.);
+        p.head += (p.gaze - p.head) * ease(8.);
+
         let walk = match mood {
             Mood::Working => 1.,
             Mood::Connecting => 0.62,
             _ => 0.,
         };
-        self.gait += (walk - self.gait) * (1. - (-dt * 5.).exp());
-        self.phase += dt * (4.4 + self.gait * 2.5);
-        let cursor = window.mouse_position();
-        let vp = window.viewport_size();
-        let mut gaze = (
-            (cursor.x / vp.width * 2. - 1.).clamp(-1., 1.),
-            (cursor.y / vp.height * 2. - 1.).clamp(-1., 1.),
-        );
-        if mood == Mood::Connecting {
-            gaze = ((t * 3.).sin(), -0.65);
-        }
-        self.gaze.0 += (gaze.0 - self.gaze.0) * follow;
-        self.gaze.1 += (gaze.1 - self.gaze.1) * follow;
-        let pose = Pose {
-            t,
-            age,
-            mood,
-            attention: self.energy,
-            gait: self.gait,
-            phase: self.phase,
-            gaze: self.gaze,
+        p.gait += (walk - p.gait) * ease(5.);
+        p.phase += dt * (4.4 + p.gait * 2.5);
+        // Keep the walk cycle intact during transfers. At rest Moka can
+        // reach for the pointer, then wave a paw when petted.
+        let reach = if mood == Mood::Pet {
+            point(18. + 19. * (age * 13.).sin(), -71. + 9. * (age * 13.).cos())
+        } else if let Some(at) =
+            cursor.filter(|_| over && matches!(mood, Mood::Nap | Mood::Watching))
+        {
+            let tap = 12. * (t * 6.).sin().max(0.).powi(4);
+            point(at.x.clamp(223., 342.), at.y.clamp(214., 254.) - tap) - PAW
+        } else {
+            Point::default()
         };
+        p.paw += (reach - p.paw) * ease(12.);
+        *p
+    }
+}
+
+fn local_cursor(mouse: Point<Pixels>, origin: Point<Pixels>, scale: f32) -> Point<f32> {
+    (mouse - origin).map(|v| v / px(scale))
+}
+
+impl Render for Moka {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = if self.compact { 0.40 } else { 0.92 };
+        let cat = cx.entity();
         div()
             .id("moka")
             .debug_selector(|| "moka".into())
@@ -156,14 +223,23 @@ impl Render for Moka {
             }))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
+                    move |bounds, window, cx| {
+                        // Layout, scrolling and the compact banner all change the origin.
+                        let mouse = window.mouse_position();
+                        let inside = window.is_window_hovered()
+                            && Bounds::new(Point::default(), window.viewport_size())
+                                .contains(&mouse);
+                        let cursor = inside.then(|| local_cursor(mouse, bounds.origin, scale));
+                        cat.update(cx, |cat, _| cat.frame(cursor))
+                    },
+                    move |bounds, pose, window, _| {
                         let mut pen = Pen {
                             window,
                             origin: bounds.origin,
                             scale,
                             dx: 0.,
                             dy: 0.,
+                            lean: 0.,
                             angle: 0.,
                         };
                         pen.draw(pose);
@@ -187,6 +263,7 @@ struct Pen<'w> {
     scale: f32,
     dx: f32,
     dy: f32,
+    lean: f32,
     angle: f32,
 }
 
@@ -212,9 +289,11 @@ impl Pen<'_> {
         // Pivot at the base of the skull.
         let u = x - 274.;
         let v = y - 152.;
+        // Shift the shoulders, keeping the planted feet fixed.
+        let lean = self.lean * ((281. - y) / 76.).clamp(0., 1.);
         self.origin
             + point(
-                px((274. + self.dx + c * u - s * v) * self.scale),
+                px((274. + self.dx + lean + c * u - s * v) * self.scale),
                 px((152. + self.dy + c * v + s * u) * self.scale),
             )
     }
@@ -252,9 +331,71 @@ impl Pen<'_> {
         );
     }
 
+    fn sparkle(&mut self, color: u32, x: f32, y: f32, r: f32) {
+        let k = r * 0.16;
+        self.shape(
+            color,
+            x,
+            y - r,
+            &[
+                Q(x + k, y - k, x + r, y),
+                Q(x + k, y + k, x, y + r),
+                Q(x - k, y + k, x - r, y),
+                Q(x - k, y - k, x, y - r),
+            ],
+        );
+    }
+
+    fn effects(&mut self, p: &Pose) {
+        if p.sleep > 0.02 {
+            for i in 0..3 {
+                let v = (p.t * 0.39 + i as f32 / 3.).fract();
+                let r = 10. * p.sleep * (v * std::f32::consts::PI).sin();
+                let x = 209. - 38. * v + 5. * (v * 8.).sin();
+                let y = 116. - 97. * v;
+                self.shape(
+                    0x8876eb,
+                    x - r,
+                    y - r,
+                    &[
+                        L(x + r, y - r),
+                        L(x + r, y - r * 0.6),
+                        L(x - r * 0.4, y + r * 0.6),
+                        L(x + r, y + r * 0.6),
+                        L(x + r, y + r),
+                        L(x - r, y + r),
+                        L(x - r, y + r * 0.6),
+                        L(x + r * 0.4, y - r * 0.6),
+                        L(x - r, y - r * 0.6),
+                    ],
+                );
+            }
+        }
+        // Particles stay in canvas space, independent of the head and jumps.
+        for &(at, born) in p.sparks.iter().flatten() {
+            let v = (p.t - born) / 0.34;
+            if v < 1. {
+                let r = 6. * (1. - v);
+                let color = if (born * 12.).sin() > 0. {
+                    0x9078ff
+                } else {
+                    0x27dbb6
+                };
+                self.sparkle(
+                    color,
+                    at.x.clamp(7., 373.),
+                    (at.y - 17. * v).clamp(7., 321.),
+                    r,
+                );
+            }
+        }
+    }
+
     // The hood and drawcords follow the chest, independently from the head.
-    fn hood(&mut self, p: Pose, light: u32) {
-        let swing = 3. * (p.phase - 0.8).sin() * p.gait + 1.4 * (p.t * 2.35).sin();
+    fn hood(&mut self, p: &Pose, light: u32) {
+        let swing = 3. * (p.phase - 0.8).sin() * p.gait
+            + 1.4 * (p.t * 2.35).sin()
+            + 5. * (p.head.x - p.gaze.x);
         self.shape(
             INK,
             237.,
@@ -346,17 +487,19 @@ impl Pen<'_> {
         );
     }
 
-    fn shades(&mut self, p: Pose, light: u32) {
-        // The lenses tip down on hover, revealing a pair of eyes following the pointer.
-        let (gx, gy) = p.gaze;
+    fn shades(&mut self, p: &Pose, light: u32) {
         let happy = matches!(p.mood, Mood::Joy | Mood::Pet);
-        let peek = if happy {
-            (p.age * 8.).min(1.) * ((2.3 - p.age) * 5.).clamp(0., 1.)
-        } else {
-            p.attention
-        };
-        let shift = 15. * peek;
+        let peek = p.attention;
+        let shift = 18. * peek;
         if peek > 0.05 {
+            // Stagger a single blink and a quick double blink.
+            let cycle = p.t % 8.7;
+            let open = ((cycle - 2.8)
+                .abs()
+                .min((cycle - 7.).abs())
+                .min((cycle - 7.26).abs())
+                / 0.105)
+                .clamp(0.08, 1.);
             for x in [252., 305.] {
                 if happy {
                     self.shape(
@@ -366,8 +509,13 @@ impl Pen<'_> {
                         &[Q(x, 96., x + 10., 115.), Q(x, 106., x - 10., 115.)],
                     );
                 } else {
-                    self.oval(INK, x, 113., 13., 8.);
-                    self.oval(light, x + gx * 6., 113. + gy, 3., 6.);
+                    let y = EYES.y;
+                    let iris = x + p.gaze.x * 7.;
+                    let height = y + p.gaze.y * 3. * open;
+                    self.oval(INK, x, y, 14., 9.5 * open);
+                    self.oval(light, iris, height, 5.8, 6. * open);
+                    self.oval(INK, iris, height, 2.2, 4.3 * open);
+                    self.oval(WHITE, iris + 2., height - 2.7 * open, 1.7, 1.7 * open);
                 }
             }
         }
@@ -427,7 +575,7 @@ impl Pen<'_> {
             ],
         );
         // An oblique double reflection glides across the smoked glass.
-        let glare = 5. * (p.t * 1.65).sin() + gx * 2.;
+        let glare = 4. * (p.t * 1.65).sin() + p.gaze.x * 4.;
         let x = 251. + glare;
         self.shape(
             0x4d527e,
@@ -474,23 +622,12 @@ impl Pen<'_> {
                 &[L(314., 121.), L(314., 124.), L(304., 124.)],
             );
         }
-        let glint = ((p.t * 2.2).cos().max(0.)).powi(18) * 11.;
+        let glint = ((p.t * 2.2).cos().max(0.)).powi(18) * 11. * (1. - p.sleep);
         if glint > 0.4 {
-            let (x, y) = (232., 102.);
-            self.shape(
-                WHITE,
-                x,
-                y - glint,
-                &[
-                    Q(x + 1., y - 1., x + glint, y),
-                    Q(x + 1., y + 1., x, y + glint),
-                    Q(x - 1., y + 1., x - glint, y),
-                    Q(x - 1., y - 1., x, y - glint),
-                ],
-            );
+            self.sparkle(WHITE, 232., 102., glint);
         }
         self.dy -= shift;
-        let y = 139. + peek * 12.;
+        let y = 139. + peek * 15.;
         self.shape(WHITE, 275., y, &[L(285., y), Q(280., y + 10., 275., y)]);
         if p.mood != Mood::Alarm && peek < 0.5 {
             self.shape(
@@ -505,6 +642,91 @@ impl Pen<'_> {
         }
     }
 
+    fn foreleg(&mut self, p: &Pose, bob: f32) {
+        let (step, height) = stride(p.phase, p.gait);
+        let reach = p.paw * (1. - p.gait);
+        let lift = (-reach.y / 35.).clamp(0., 1.);
+        let offset = point(step * 24. - 22. * p.gait, -height * 21.) + reach;
+        let hand = PAW + offset;
+        let elbow = point(
+            283. + offset.x * 0.48 - 7. * lift,
+            260. - height * 13. - 9. * lift,
+        );
+        let (ex, ey) = (elbow.x, elbow.y);
+        let (x, y) = (hand.x, hand.y);
+
+        // Bend the elbow first, then rotate the forearm toward the paw.
+        self.shape(
+            COAT,
+            239.,
+            215. + bob,
+            &[
+                Q(ex - 25., ey - 12., ex - 13., ey + 8.),
+                L(ex + 14., ey - 5.),
+                Q(ex + 7., ey - 21., 283., 215. + bob),
+            ],
+        );
+        self.oval(COAT, ex, ey, 15., 15.);
+        let d = hand - elbow;
+        let n = point(-d.y, d.x) / d.x.hypot(d.y).max(1.);
+        self.shape(
+            COAT,
+            ex + 15. * n.x,
+            ey + 15. * n.y,
+            &[
+                L(x + 12. * n.x, y + 12. * n.y),
+                L(x - 12. * n.x, y - 12. * n.y),
+                L(ex - 15. * n.x, ey - 15. * n.y),
+            ],
+        );
+        self.shape(
+            0xa69bff,
+            239.,
+            215. + bob,
+            &[
+                Q(ex - 22., ey + 1., ex - 10., ey + 12.),
+                Q(ex - 25., ey + 4., 239., 215. + bob),
+            ],
+        );
+
+        // The sock turns toward the viewer, revealing the pads.
+        let side = 1. - lift;
+        if side > 0.01 {
+            self.shape(
+                DARK,
+                x - 21. * side,
+                y - 10. * side,
+                &[
+                    Q(x - 12. * side, y - 9. * side, x - 7. * side, y - 18. * side),
+                    L(x + 4. * side, y - 14. * side),
+                    L(x + 16. * side, y + 4. * side),
+                    C(
+                        x + 34. * side,
+                        y + 19. * side,
+                        x - 3. * side,
+                        y + 20. * side,
+                        x - 9. * side,
+                        y + 9. * side,
+                    ),
+                ],
+            );
+        }
+        if lift > 0.01 {
+            let r = lift.sqrt();
+            self.oval(DARK, x, y, 20. * r, 19. * r);
+            self.oval(0xfc9ecc, x, y + 5. * r, 8. * lift, 6. * lift);
+            for i in [-1_f32, 0., 1.] {
+                self.oval(
+                    0xffbbd8,
+                    x + i * 10. * r,
+                    y - (9. - i.abs() * 4.) * r,
+                    3.5 * lift,
+                    4. * lift,
+                );
+            }
+        }
+    }
+
     fn draw(&mut self, p: Pose) {
         use Mood::*;
         let Pose {
@@ -514,7 +736,9 @@ impl Pen<'_> {
             attention,
             gait,
             phase,
-            gaze: (gx, gy),
+            head,
+            sleep,
+            ..
         } = p;
         let happy = matches!(mood, Joy | Pet);
         let alarm = mood == Alarm;
@@ -532,14 +756,18 @@ impl Pen<'_> {
             0.
         };
         let breath = (t * 2.35).sin();
-        let bob = breath * 2.3 - (phase * 2.).cos() * gait * 3.3;
-        let (front_x, front_y) = stride(phase, gait);
+        let bob = breath * (2.3 + sleep * 1.6) + sleep * 6. - (phase * 2.).cos() * gait * 3.3;
         let (far_x, far_y) = stride(phase + std::f32::consts::PI, gait);
         let (hind_x, hind_y) = stride(phase + 0.38 * std::f32::consts::TAU, gait);
         let (back_x, back_y) = stride(phase + 0.88 * std::f32::consts::TAU, gait);
-        let wag = (t * 2.5 + gait * phase.sin() * 0.35).sin() * (15. + attention * 9.)
-            + 5. * (4.1 * t).cos();
+        let wag = ((t * 2.5 + gait * phase.sin() * 0.35).sin() * (15. + attention * 9.)
+            + 5. * (4.1 * t).cos())
+            * (1. - 0.8 * sleep)
+            + 27. * sleep
+            + head.y * 12.
+            - 12. * attention;
         self.oval(0xdcd6f6, 239., 302., 94. - jump * 0.65, 5. - jump * 0.055);
+        self.lean = 9. * head.x;
         self.dy = -jump;
         self.dx = if alarm {
             7. * (age * 41.).sin() * (-age * 2.).exp()
@@ -664,59 +892,25 @@ impl Pen<'_> {
                 Q(169. + hind, 299. + h, 168. + hind, 281. + h),
             ],
         );
-        // Front leg and sock.
-        let front = front_x * 24. - 22. * gait;
-        let a = -front_y * 21. - attention * (1. - gait) * 7.;
-        self.shape(
-            0xa69bff,
-            239.,
-            215. + bob,
-            &[
-                Q(273. + front * 0.5, 266. + a, 294. + front, 293. + a),
-                L(299. + front, 294. + a),
-                Q(276. + front * 0.5, 266. + a, 239., 215. + bob),
-            ],
-        );
-        self.shape(
-            COAT,
-            239.,
-            215. + bob,
-            &[
-                Q(275. + front * 0.5, 266. + a, 294. + front, 291. + a),
-                L(317. + front, 289. + a),
-                Q(295. + front * 0.4, 247. + a, 283., 215. + bob),
-            ],
-        );
-        self.shape(
-            DARK,
-            284. + front,
-            277. + a,
-            &[
-                Q(293. + front, 278. + a, 298. + front, 269. + a),
-                L(309. + front, 273. + a),
-                L(321. + front, 291. + a),
-                C(
-                    339. + front,
-                    306. + a,
-                    302. + front,
-                    307. + a,
-                    296. + front,
-                    296. + a,
-                ),
-            ],
-        );
         self.dy += bob;
-        self.hood(p, light);
+        self.hood(&p, light);
+        self.dy -= bob;
+        self.foreleg(&p, bob);
         // Head tilt, independent ear flicks, and gaze.
-        self.dx += gx * 3.;
-        self.dy += gy * 2. - attention * 4.;
+        self.dx += head.x * 7. - 5. * sleep;
+        self.dy += bob + head.y * 11. - attention * 3. + sleep * (10. + 2. * breath);
         self.angle = 0.035 * (t * 1.6).sin()
-            + 0.16 * attention * gx
+            + 0.17 * head.x
+            + 0.18 * sleep
             + if happy { 0.12 * (age * 10.).sin() } else { 0. };
         let flick = ((t * 2.7).sin().max(0.)).powi(24) * 8.;
-        let ear = if alarm { 16. } else { 0. };
-        let left = 228. - flick - ear;
-        let right = 319. + ear + ((t * 3.2).cos().max(0.)).powi(34) * 5.;
+        let ear = if alarm {
+            16.
+        } else {
+            10. * sleep - 3. * attention
+        };
+        let left = 228. - flick - ear + 9. * p.gaze.x.min(0.);
+        let right = 319. + ear + ((t * 3.2).cos().max(0.)).powi(34) * 5. + 9. * p.gaze.x.max(0.);
         self.shape(
             COAT,
             225.,
@@ -792,12 +986,17 @@ impl Pen<'_> {
                 &[L(x + sign * 14., 143.), L(x + sign * 14., 146.)],
             );
         }
-        self.shades(p, light);
-        self.angle = 0.;
+        self.shades(&p, light);
         if alarm {
             self.oval(INK, 280., 148., 3., 3.8);
-            self.shape(DARK, 340., 64., &[L(351., 66.), L(341., 87.), L(337., 86.)]);
-            self.oval(DARK, 337., 94., 3., 3.);
+        }
+        self.angle = 0.;
+        self.lean = 0.;
+        self.dx = 0.;
+        self.dy = 0.;
+        if alarm {
+            self.shape(DARK, 343., 32., &[L(354., 34.), L(344., 55.), L(340., 54.)]);
+            self.oval(DARK, 340., 62., 3., 3.);
         }
         if happy {
             for i in 0..8 {
@@ -826,12 +1025,53 @@ impl Pen<'_> {
                 );
             }
         }
+        self.effects(&p);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::stride;
+    use super::{Animation, EYES, Mood, Point, local_cursor, point, px, stride};
+
+    #[test]
+    fn eyes_lead_the_head_in_both_layouts() {
+        for (origin, scale) in [
+            (point(px(325.), px(92.)), 0.92),
+            (point(px(32.), px(120.)), 0.4),
+        ] {
+            for direction in [point(-1., 1.), point(1., -1.)] {
+                let at = origin + (EYES + direction * 80.).map(|v| px(v * scale));
+                let cursor = local_cursor(at, origin, scale);
+                let mut animation = Animation::default();
+                let p = animation.advance(1., 0.03, Mood::Watching, 0., Some(cursor), false);
+                assert!(p.gaze.x * direction.x > 0. && p.gaze.y * direction.y > 0.);
+                assert!(p.head.x * direction.x > 0. && p.head.x.abs() < p.gaze.x.abs());
+                assert!(p.attention > 0. && p.paw == Point::default());
+            }
+        }
+    }
+
+    #[test]
+    fn movement_wakes_moka_and_play_does_not_replace_the_walk() {
+        let mut a = Animation::default();
+        let dt = 1. / 60.;
+        let at = Some(point(340., 135.));
+        for i in 0..120 {
+            a.advance(7. + dt * i as f32, dt, Mood::Nap, 0., None, false);
+        }
+        assert!(a.pose.sleep > 0.95);
+        for i in 0..30 {
+            a.advance(9. + dt * i as f32, dt, Mood::Nap, 0., at, true);
+        }
+        assert!(a.pose.sleep < 0.01 && a.pose.attention > 0.95);
+        assert!(a.pose.paw.x > 30. && a.pose.paw.y < -60.);
+        for i in 0..90 {
+            a.advance(9.5 + dt * i as f32, dt, Mood::Working, 0., at, true);
+        }
+        assert!(a.pose.gait > 0.99 && a.pose.paw.y.abs() < 0.01);
+        assert!(a.pose.gaze.x > 0. && a.pose.attention > 0.95);
+    }
+
     #[test]
     fn paws_swing_forward_only_when_lifted() {
         for offset in [0., 0.38, 0.5, 0.88] {

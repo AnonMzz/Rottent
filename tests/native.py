@@ -11,7 +11,7 @@ import threading
 import time
 from contextlib import ExitStack
 from pathlib import Path
-from tunnel import ROOT, OUT, CARGO, DATA, certs, make_torrent, bridge, assemble, extract
+from tunnel import ROOT, OUT, CARGO, DATA, certs, make_torrent, bridge, assemble, extract, check_indexer
 
 
 def exercise(tmp, image, helper, proto, cut=False):
@@ -45,7 +45,10 @@ def exercise(tmp, image, helper, proto, cut=False):
         a, b = endpoint(), endpoint()
         server = start([OUT/"TestSession", OUT/"Image", image, directory, "127.0.0.1", str(a.getsockname()[1]), proto])
         print(proto, file=server.stdin, flush=True)
-        client = start([helper, downloads, "127.0.0.1", str(b.getsockname()[1]), proto])
+        first = directory/"new" if proto == "tcp" else downloads
+        first.mkdir(exist_ok=True)
+        previous = [downloads] if proto == "tcp" else []
+        client = start([helper, first, "127.0.0.1", str(b.getsockname()[1]), proto, *previous])
         threading.Thread(target=bridge, args=(a, b, proto), daemon=True).start()
         inbox = queue.Queue()
 
@@ -65,16 +68,19 @@ def exercise(tmp, image, helper, proto, cut=False):
                 event = inbox.get(timeout=35)
                 assert event and event["event"] not in ("failed", "fatal"), (event,server.poll(),client.poll())
                 if pred(event):
-                    return
+                    return event
             raise TimeoutError()
 
         torrent, digest = make_torrent()
         login = base64.b64encode(b"test\nlocal-fixture\n").decode()
         print(proto, base64.b64encode(config.encode()).decode(), login, sep="\n", file=client.stdin, flush=True)
         wait_for(lambda e: e["event"] == "ready")
+        check_indexer(proto, lambda command: send(**command), wait_for)
         print(proto, "native tunnel ready")
         (downloads/"Transfert de test").mkdir(exist_ok=True)
         cmd = dict(op="start", id=digest, directory="Transfert de test", source={"Torrent": base64.b64encode(torrent).decode()})
+        if previous:
+            cmd["volume"] = 1
         send(**cmd)
         wait_for(lambda e: 0 < e["done"] < len(DATA))
         if cut:

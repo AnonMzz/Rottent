@@ -76,6 +76,22 @@ try {
         Save-RottentView ('frame-{0:D3}' -f $i)
     }
     Save-RottentView 'Pairs-window'
+    function Invoke-RottentClick([int]$x, [int]$y) {
+        $position = ($y -shl 16) -bor $x
+        [void][Preview]::PostMessage($w,0x200,0,$position)
+        Start-Sleep -Milliseconds 120
+        [void][Preview]::PostMessage($w,0x201,1,$position)
+        Start-Sleep -Milliseconds 100
+        [void][Preview]::PostMessage($w,0x202,0,$position)
+        Start-Sleep -Milliseconds 600
+    }
+    Invoke-RottentClick ($client.Right - 70) ($client.Bottom - 26)
+    Save-RottentView 'Destination'
+    Invoke-RottentClick 80 80
+    Invoke-RottentClick ($client.Right - 229) 34
+    Save-RottentView 'Recherche'
+    Invoke-RottentClick ($client.Right / 2) ($client.Bottom / 2 + 60)
+    Save-RottentView 'Torznab'
 } finally {
     if (!$p.HasExited) { $p.Kill() }
 }

@@ -90,7 +90,7 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
     private let udp: Bool
 
     init(_ args: [String]) throws {
-        guard args.count == 7, let port = UInt16(args[5]), ["tcp", "udp"].contains(args[6]) else {
+        guard args.count >= 7, let port = UInt16(args[5]), ["tcp", "udp"].contains(args[6]) else {
             fail("profile")
         }
         address = args[4]
@@ -107,8 +107,15 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
         config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         config.networkDevices = []
         let fs = VZVirtioFileSystemDeviceConfiguration(tag: "downloads")
-        fs.share = VZSingleDirectoryShare(directory: VZSharedDirectory(
-            url: URL(fileURLWithPath: args[3], isDirectory: true), readOnly: false))
+        let roots = ([args[3]] + args.dropFirst(7)).map {
+            VZSharedDirectory(url: URL(fileURLWithPath: $0, isDirectory: true), readOnly: false)
+        }
+        if roots.count == 1 {
+            fs.share = VZSingleDirectoryShare(directory: roots[0])
+        } else {
+            let shares = Dictionary(uniqueKeysWithValues: roots.enumerated().map { (String($0.offset), $0.element) })
+            fs.share = VZMultipleDirectoryShare(directories: shares)
+        }
         config.directorySharingDevices = [fs]
         #if LOCAL_TEST
         let debug = VZVirtioConsoleDeviceSerialPortConfiguration()

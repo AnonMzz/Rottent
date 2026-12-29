@@ -1,3 +1,4 @@
+mod fetch;
 mod protocol;
 mod rates;
 
@@ -20,12 +21,22 @@ fn send(event: Event) {
     println!("{}", serde_json::to_string(&event).unwrap());
 }
 
-async fn start(session: Arc<Session>, id: String, source: Source, directory: String) -> Result<()> {
+async fn start(
+    session: Arc<Session>,
+    id: String,
+    source: Source,
+    directory: String,
+    volume: Option<usize>,
+) -> Result<()> {
     ensure!(
         !directory.is_empty()
             && !directory.starts_with('.')
             && !directory.contains(['/', '\\', '\0'])
     );
+    let directory = match volume {
+        Some(index) => format!("{index}/{directory}"),
+        None => directory,
+    };
     let dir = std::path::Path::new("/downloads").join(&directory);
     ensure!(dir.is_dir() && !dir.is_symlink());
     let input = match source {
@@ -176,12 +187,19 @@ async fn main() -> Result<()> {
                 last = Instant::now();
                 match serde_json::from_str::<Command>(&line)? {
                     Command::Ping => (),
+                    Command::Fetch { request, url, torrent } => {
+                        tokio::spawn(async move {
+                            let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+                            let response = fetch::get(client, &url, torrent).await;
+                            send(Event::Fetched { request, response });
+                        });
+                    }
                     Command::Quit => break,
                     Command::Stop { id } => {meters.remove(&id); stop(&session, &mut jobs, &id).await?;},
-                    Command::Start { id, source, directory } => {
+                    Command::Start { id, source, directory, volume } => {
                         meters.remove(&id);
                         stop(&session, &mut jobs, &id).await?;
-                        jobs.insert(id.clone(), tokio::spawn(start(session.clone(), id, source, directory)));
+                        jobs.insert(id.clone(), tokio::spawn(start(session.clone(), id, source, directory, volume)));
                     }
                 }
             },

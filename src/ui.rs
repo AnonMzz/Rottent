@@ -1,4 +1,6 @@
 mod cards;
+mod catalog;
+mod gallery;
 use super::*;
 use gpui_component::{
     input::Input,
@@ -29,7 +31,7 @@ fn icon(name: &'static str, side: f32, color: u32) -> Svg {
     let dir = match name {
         "plus" | "close" | "search" | "arrow-up" | "arrow-down" | "arrow-right" | "folder"
         | "folder-open" | "chevron-up" | "chevron-down" | "chevron-right" | "settings-2"
-        | "file" | "loader-circle" => "icons",
+        | "file" | "loader-circle" | "arrow-left" | "globe" | "check" => "icons",
         _ => "art",
     };
     svg()
@@ -216,16 +218,40 @@ impl Desk {
             .child(text("Rottent", 22., INK).font_weight(FontWeight::EXTRA_BOLD))
             .child(div().flex_1())
             .child(vpn)
-            .when(!self.library.items.is_empty(), |r| {
-                r.child(pill(
+            .child(if self.catalog.visible {
+                pill(
                     cx,
-                    "add",
-                    "plus",
-                    "Ajouter",
-                    Act::Show(Panel::Add),
-                    true,
-                ))
-            });
+                    "back-library",
+                    "arrow-left",
+                    "Bibliothèque",
+                    Act::Explore,
+                    false,
+                )
+            } else {
+                pill(cx, "explore", "search", "Rechercher", Act::Explore, false)
+                    .debug_selector(|| "explore".into())
+                    .tooltip(|w, cx| {
+                        Tooltip::new(if cfg!(windows) {
+                            "Chercher des torrents  Ctrl+K"
+                        } else {
+                            "Chercher des torrents  ⌘K"
+                        })
+                        .build(w, cx)
+                    })
+            })
+            .when(
+                !self.catalog.visible && !self.library.items.is_empty(),
+                |r| {
+                    r.child(pill(
+                        cx,
+                        "add",
+                        "plus",
+                        "Ajouter",
+                        Act::Show(Panel::Add),
+                        true,
+                    ))
+                },
+            );
         let mut tabs = row()
             .h(px(52.))
             .px(px(33.))
@@ -268,10 +294,9 @@ impl Desk {
                 });
             tabs = tabs.child(tab);
         }
-        col()
-            .flex_none()
-            .child(header)
-            .when(!self.library.items.is_empty(), |d| {
+        col().flex_none().child(header).when(
+            !self.catalog.visible && !self.library.items.is_empty(),
+            |d| {
                 d.child(
                     tabs.child(div().flex_1())
                         .when(self.search, |d| {
@@ -286,17 +311,28 @@ impl Desk {
                             "search",
                             if self.search { "close" } else { "search" },
                             if cfg!(windows) {
-                                "Rechercher  Ctrl+F"
+                                "Filtrer la bibliothèque  Ctrl+F"
                             } else {
-                                "Rechercher  ⌘F"
+                                "Filtrer la bibliothèque  ⌘F"
                             },
                             Act::Search,
                         )),
                 )
-            })
+            },
+        )
     }
 
     fn footer(&self, cx: &Context<Self>) -> Div {
+        let destination = self.folder.root.display().to_string();
+        let label = if self.folder.root == self.folder.default_root {
+            "Documents/Rotten".to_owned()
+        } else {
+            self.folder
+                .root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| destination.clone())
+        };
         let mut down = 0;
         let mut up = 0;
         for live in self.library.items.iter().filter_map(|i| i.live.as_ref()) {
@@ -327,8 +363,28 @@ impl Desk {
                     .gap(px(8.))
                     .hover(|s| s.bg(rgb(SIDE)))
                     .child(icon("folder", 17., INK))
-                    .child(text("Documents/Rotten", 13., INK).font_weight(FontWeight::MEDIUM))
-                    .tooltip(|w, cx| Tooltip::new("Ouvrir Documents/Rotten").build(w, cx)),
+                    .child(
+                        text(label, 13., INK)
+                            .max_w(px(182.))
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM),
+                    )
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(format!("Ouvrir {destination}")).build(w, cx)
+                    }),
+            )
+            .child(
+                button(cx, "destination", Act::Show(Panel::Destination))
+                    .debug_selector(|| "destination".into())
+                    .px(px(8.))
+                    .h(px(30.))
+                    .gap(px(5.))
+                    .hover(|s| s.bg(rgb(PALE)))
+                    .child(icon("settings-2", 15., DEEP))
+                    .child(text("Modifier", 13., DEEP).font_weight(FontWeight::MEDIUM))
+                    .tooltip(|w, cx| {
+                        Tooltip::new("Changer le dossier de destination").build(w, cx)
+                    }),
             )
     }
 
@@ -522,6 +578,9 @@ impl Desk {
 
     fn panel(&self, panel: Panel, cx: &Context<Self>) -> Div {
         let (heading, glyph) = match panel {
+            Panel::Destination => ("Dossier de destination", "folder"),
+            Panel::Indexer(None) => ("Ajouter une source", "globe"),
+            Panel::Indexer(Some(_)) => ("Modifier la source", "settings-2"),
             Panel::Add => ("Ajouter un torrent", "magnet"),
             Panel::Vpn => ("Connexion OpenVPN", "shield"),
         };
@@ -552,6 +611,42 @@ impl Desk {
                     .child(tool(cx, "close", "close", "Fermer", Act::Close)),
             );
         match panel {
+            Panel::Destination => {
+                let root = self
+                    .pending_destination
+                    .as_ref()
+                    .unwrap_or(&self.folder.root);
+                let changed = root != &self.folder.root;
+                let reconnect = self.session_pending_or_connected();
+                let path = root.display().to_string();
+                card = card
+                    .child(text("Les nouveaux téléchargements seront classés dans « En cours » et « Terminés ». Les transferts déjà commencés garderont leur emplacement.", 14., SUB))
+                    .child(
+                        button(cx, "choose-destination", Act::BrowseDestination)
+                            .debug_selector(|| "choose-destination".into())
+                            .justify_start().gap(px(12.)).p(px(14.)).bg(rgb(SIDE))
+                            .hover(|s| s.bg(rgb(PALE)))
+                            .child(icon("folder", 22., DEEP))
+                            .child(col().flex_1().min_w_0().gap(px(5.))
+                                .child(text("Choisir un dossier…", 15., INK).font_weight(FontWeight::SEMIBOLD))
+                                .child(text(path.clone(), 13., SUB).truncate()))
+                            .child(icon("chevron-right", 17., SUB))
+                            .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx)),
+                    )
+                    .when(reconnect, |card| card.child(text("Le VPN se reconnectera pour appliquer le changement. Les transferts actifs reprendront automatiquement.", 13., DEEP)))
+                    .child(row().gap(px(8.))
+                        .when(root != &self.folder.default_root, |row| row.child(
+                            button(cx, "reset-destination", Act::ResetDestination)
+                                .h(px(34.)).px(px(6.)).hover(|s| s.bg(rgb(SIDE)))
+                                .child(text("Par défaut", 14., DEEP))))
+                        .child(div().flex_1())
+                        .when(changed, |row| row.child(pill(cx, "apply-destination", "check",
+                            if reconnect { "Appliquer et reconnecter" } else { "Appliquer" }, Act::ApplyDestination, true)))
+                        .when(!changed, |row| row.child(pill(cx, "browse-destination", "folder", "Parcourir…", Act::BrowseDestination, true))));
+            }
+            Panel::Indexer(index) => {
+                card = self.source_editor(card, index.is_some(), cx);
+            }
             Panel::Add => {
                 card = card
                     .child(
@@ -794,8 +889,13 @@ impl Desk {
 }
 
 impl Render for Desk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = appear(self.library_view(cx), ("view", self.transition), 21.);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = if self.catalog.visible {
+            self.catalog_view(window, cx)
+        } else {
+            self.library_view(cx)
+        };
+        let body = appear(view, ("view", self.transition), 21.);
         let main = col()
             .h_full()
             .flex_1()
@@ -821,23 +921,31 @@ impl Render for Desk {
             .on_action(cx.listener(|d, _: &Import, w, cx| d.act(Act::Browse(false), w, cx)))
             .on_action(cx.listener(|d, _: &NewLink, w, cx| d.act(Act::Show(Panel::Add), w, cx)))
             .on_action(cx.listener(|d, _: &Find, w, cx| {
-                if d.panel.is_none() && !d.library.items.is_empty() {
+                if d.panel.is_none() && !d.catalog.visible && !d.library.items.is_empty() {
                     d.act(Act::Search, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|d, _: &Explore, w, cx| {
+                if d.panel.is_none() {
+                    d.act(Act::Explore, w, cx)
                 }
             }))
             .on_action(cx.listener(|d, _: &Configure, w, cx| d.act(Act::Show(Panel::Vpn), w, cx)))
             .on_action(cx.listener(|d, _: &Cancel, w, cx| d.act(Act::Close, w, cx)))
             .on_drop(cx.listener(|d, files: &ExternalPaths, w, cx| d.files(files.paths(), w, cx)))
             .drag_over::<ExternalPaths>(|s, _, _, _| s.border_2().border_color(rgb(VIOLET)))
-            .when(self.library.items.is_empty(), |d| {
-                d.child(
-                    img("art/sky.svg")
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Fill),
-                )
-            })
+            .when(
+                !self.catalog.visible && self.library.items.is_empty(),
+                |d| {
+                    d.child(
+                        img("art/sky.svg")
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Fill),
+                    )
+                },
+            )
             .child(main)
             .when_some(self.panel, |d, panel| d.child(self.panel(panel, cx)))
     }

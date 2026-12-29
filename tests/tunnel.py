@@ -86,17 +86,28 @@ def bridge(a, b, proto):
         return
 
 
+def check_indexer(proto, send, wait_for):
+    for request, path, expected in [
+        (1, "indexer/api?t=search&q=demo", {"data": base64.b64encode(b"<rss><channel/></rss>").decode()}),
+        (2, "download", {"redirect": "/file.torrent"}),
+    ]:
+        send(dict(op="fetch", request=request, url=f"http://{SERVER}:8080/{path}", torrent=request == 2))
+        fetched = wait_for(lambda e: e["event"] == "fetched")
+        assert fetched["request"] == request and fetched["response"] == expected, fetched
+    print(proto, "indexer and redirect through VPN verified", flush=True)
+
+
 def exercise(tmp, proto, server_image, client_image, config, interrupt=False, recovery=False):
     downloads = tmp/"downloads"
     downloads.mkdir(mode=0o700, exist_ok=True)
     with ExitStack() as stack:
-        def spawn(name, image, folder):
+        def spawn(name, image, folder, *previous):
             sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM))
             sock.bind(("127.0.0.1", 0))
             if proto == "tcp":
                 sock.listen(1)
             runtime = OUT if name == "TestSession" else APP
-            p = sp.Popen([runtime/name, runtime/"Image", image, folder, "127.0.0.1", str(sock.getsockname()[1]), proto],
+            p = sp.Popen([runtime/name, runtime/"Image", image, folder, "127.0.0.1", str(sock.getsockname()[1]), proto, *previous],
                          text=True, stdin=sp.PIPE, stdout=sp.PIPE, env={})
             stack.callback(p.wait)
             stack.callback(p.kill)
@@ -121,7 +132,13 @@ def exercise(tmp, proto, server_image, client_image, config, interrupt=False, re
             assert (tmp/"recovered").exists()
             print("GPUI automatic reconnect, kill switch and final file verified", flush=True)
             return
-        client, b = spawn("RottentSession", client_image, downloads)
+        # Switch the default directory between the two TCP sessions.
+        switched = proto == "tcp" and not interrupt
+        if switched:
+            (tmp/"new").mkdir()
+            client, b = spawn("RottentSession", client_image, tmp/"new", downloads)
+        else:
+            client, b = spawn("RottentSession", client_image, downloads)
         threading.Thread(target=bridge, args=(a, b, proto), daemon=True).start()
         inbox = queue.Queue()
 
@@ -141,7 +158,7 @@ def exercise(tmp, proto, server_image, client_image, config, interrupt=False, re
                 event = inbox.get(timeout=22)
                 assert event and event["event"] != "failed", (event,server.poll(),client.poll())
                 if pred(event):
-                    return
+                    return event
                 assert event["event"] != "fatal", event
             raise TimeoutError()
 
@@ -149,9 +166,12 @@ def exercise(tmp, proto, server_image, client_image, config, interrupt=False, re
         login = base64.b64encode(b"test\nlocal-fixture\n").decode()
         print(proto, base64.b64encode(config.encode()).decode(), login, sep="\n", file=client.stdin, flush=True)
         wait_for(lambda e: e["event"] == "ready")
+        check_indexer(proto, send, wait_for)
         print(proto, "OpenVPN ready", flush=True)
         (downloads/"Transfert de test").mkdir(exist_ok=True)
         start = dict(op="start", id=digest, directory="Transfert de test", source={"Torrent": base64.b64encode(torrent).decode()})
+        if switched:
+            start["volume"] = 1
         send(start)
         wait_for(lambda e: not e["checking"] and 0 < e["done"] < len(DATA))
         if interrupt:
@@ -176,6 +196,8 @@ def exercise(tmp, proto, server_image, client_image, config, interrupt=False, re
         print(proto, "peer address and rate verified", flush=True)
         wait_for(lambda e: e["finished"])
         assert (downloads/"Transfert de test"/"test.bin").read_bytes() == DATA
+        if switched:
+            assert not (tmp/"new"/"Transfert de test").exists()
         print(proto, "pause and resume verified" if proto == "udp" else "cold restart verified", flush=True)
         if proto == "udp":
             # Exercise loss while a second transfer is actively receiving data.

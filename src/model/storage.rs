@@ -182,17 +182,107 @@ fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
 
 impl Store {
     pub fn ensure_downloads(&self) -> Result<()> {
-        create_dir(&self.root)
-            .context("Impossible d’ouvrir Documents/Rotten. Vérifie les autorisations.")?;
-        create_dir(&self.downloads).context("Impossible d’ouvrir Documents/Rotten/En cours.")?;
-        create_dir(&self.root.join(FINISHED))
-            .context("Impossible d’ouvrir Documents/Rotten/Terminés.")
+        self.ensure_root(&self.root)
     }
 
-    fn path(&self, location: &Location) -> Result<PathBuf> {
+    fn ensure_root(&self, root: &Path) -> Result<()> {
+        // Never recreate a missing external volume as a local folder.
+        if root == self.default_root {
+            create_dir(root).context("Impossible d’ouvrir Documents/Rotten.")?;
+        } else {
+            ensure!(
+                root.is_absolute() && directory(root)?,
+                "Destination indisponible. Rebranche le disque ou choisis un autre dossier."
+            );
+        }
+        create_dir(&root.join("En cours"))
+            .context("Impossible d’ouvrir le dossier « En cours ».")?;
+        create_dir(&root.join(FINISHED)).context("Impossible d’ouvrir le dossier « Terminés ».")
+    }
+
+    fn item_root<'a>(&'a self, item: &'a Item) -> &'a Path {
+        if item.location.is_none() && item.moving_to.is_none() {
+            &self.root
+        } else {
+            item.destination.as_deref().unwrap_or(&self.default_root)
+        }
+    }
+
+    pub fn set_destination(&mut self, library: &mut Library, root: PathBuf) -> Result<()> {
+        if root == self.root {
+            return Ok(());
+        }
+        ensure!(
+            library.legacy_checked,
+            "Termine la migration des anciens transferts avant de changer de dossier."
+        );
+        // A working directory can be renamed as soon as its transfer ends.
+        // Never put another destination inside it.
+        if root.exists() {
+            let selected = root.canonicalize()?;
+            let known = std::iter::once(self.root.as_path())
+                .chain(
+                    library
+                        .items
+                        .iter()
+                        .filter(|item| item.location.is_some())
+                        .map(|item| self.item_root(item)),
+                )
+                .collect::<std::collections::HashSet<_>>();
+            for existing in known {
+                if let Ok(working) = existing.join("En cours").canonicalize() {
+                    ensure!(
+                        !selected.starts_with(working),
+                        "Choisis un dossier en dehors des transferts en cours."
+                    );
+                }
+            }
+        }
+        self.ensure_root(&root)?;
+        let downloads = root.join("En cours");
+        for dir in [&downloads, &root.join(FINISHED)] {
+            tempfile::tempfile_in(dir)
+                .context("Écriture impossible dans ce dossier. Vérifie les autorisations.")?;
+        }
+        let previous = library.destination.take();
+        library.destination = (root != self.default_root).then(|| root.clone());
+        if let Err(e) = self.save(library) {
+            library.destination = previous;
+            return Err(e.context("Impossible d’enregistrer le dossier de destination."));
+        }
+        self.root = root;
+        self.downloads = downloads;
+        self.session_dirs.clear();
+        Ok(())
+    }
+
+    // Keep these indices stable for the whole session, including after a
+    // torrent is removed or finishes. Never share completed files with the guest.
+    pub fn prepare_session(&mut self, library: &Library) -> Result<Vec<PathBuf>> {
+        self.ensure_downloads()?;
+        let mut dirs = vec![self.downloads.canonicalize()?];
+        for item in &library.items {
+            if !item.finished && matches!(item.location, Some(Location::Working(_))) {
+                let root = self.item_root(item);
+                let dir = root.join("En cours");
+                if root.is_absolute()
+                    && directory(root).unwrap_or(false)
+                    && directory(&dir).unwrap_or(false)
+                    && let Ok(path) = dir.canonicalize()
+                    && !dirs.contains(&path)
+                {
+                    dirs.push(path);
+                }
+            }
+        }
+        self.session_dirs.clone_from(&dirs);
+        Ok(dirs)
+    }
+
+    fn path(root: &Path, location: &Location) -> Result<PathBuf> {
         let (parent, name) = match location {
-            Location::Working(n) => (self.downloads.clone(), n),
-            Location::Finished(n) => (self.root.join(FINISHED), n),
+            Location::Working(n) => (root.join("En cours"), n),
+            Location::Finished(n) => (root.join(FINISHED), n),
         };
         ensure!(
             valid_name(name),
@@ -202,40 +292,64 @@ impl Store {
     }
 
     pub fn open_path(&self, item: Option<&Item>) -> Result<PathBuf> {
-        self.ensure_downloads()?;
-        if let Some(loc) = item.and_then(|i| i.location.as_ref()) {
-            let path = self.path(loc)?;
-            ensure!(directory(&path)?, "Ce dossier a été déplacé ou supprimé.");
+        if let Some(item) = item
+            && let Some(loc) = &item.location
+        {
+            let root = self.item_root(item);
+            let path = Self::path(root, loc)?;
+            ensure!(
+                root.is_absolute()
+                    && directory(root)?
+                    && directory(path.parent().unwrap())?
+                    && directory(&path)?,
+                "Ce dossier a été déplacé ou supprimé, ou le disque est déconnecté."
+            );
             return Ok(path);
         }
+        self.ensure_downloads()?;
         Ok(self.root.clone())
     }
 
     // Save the chosen folder before the engine receives Start. A magnet may
     // change its display name once metadata arrives, including after a restart.
     pub fn start(&self, library: &mut Library, index: usize) -> Result<Command> {
-        self.ensure_downloads()?;
         let item = &library.items[index];
         ensure!(
             library.legacy_checked && item.moving_to.is_none(),
             "Migration incomplète. Vérifie les dossiers puis relance Rottent."
         );
         ensure!(!item.finished, "Ce transfert est déjà terminé.");
+        let root = self.item_root(item);
+        self.ensure_root(root)?;
+        let downloads = root.join("En cours");
+        let volume = if self.session_dirs.is_empty() {
+            None
+        } else {
+            let dir = downloads.canonicalize()?;
+            let index = self.session_dirs.iter().position(|v| v == &dir).context(
+                "Rebranche le disque puis reconnecte le VPN pour reprendre ce transfert.",
+            )?;
+            (self.session_dirs.len() > 1).then_some(index)
+        };
         let name = match &item.location {
             None => {
-                let name = next_name(&self.downloads, &item.name)?;
-                let dir = self.downloads.join(&name);
+                let name = next_name(&downloads, &item.name)?;
+                let dir = downloads.join(&name);
                 fs::create_dir(&dir)?;
+                library.items[index]
+                    .destination
+                    .clone_from(&library.destination);
                 library.items[index].location = Some(Location::Working(name.clone()));
                 if let Err(e) = self.save(library) {
                     library.items[index].location = None;
+                    library.items[index].destination = None;
                     let _ = fs::remove_dir(dir);
                     return Err(e);
                 }
                 name
             }
             Some(loc @ Location::Working(name)) => {
-                let path = self.path(loc)?;
+                let path = Self::path(root, loc)?;
                 ensure!(
                     directory(&path)?,
                     "Dossier en cours introuvable. Restaure-le avant la reprise."
@@ -249,6 +363,7 @@ impl Store {
             id: item.id.clone(),
             source: item.source.clone(),
             directory: name,
+            volume,
             #[cfg(windows)]
             legacy: item.legacy_layout,
         })
@@ -256,7 +371,7 @@ impl Store {
 
     fn source_path(&self, item: &Item) -> Result<PathBuf> {
         match &item.location {
-            Some(loc) => self.path(loc),
+            Some(loc) => Self::path(self.item_root(item), loc),
             None => {
                 ensure!(
                     hash_name(&item.id) && directory(&self.legacy)?,
@@ -270,11 +385,12 @@ impl Store {
     // Journal the two sides of the atomic rename in library.json, so a crash
     // between the filesystem operation and saving the queue is recoverable.
     fn relocate(&self, library: &mut Library, i: usize) -> Result<()> {
-        self.ensure_downloads()?;
         let item = &library.items[i];
+        let root = self.item_root(item);
+        self.ensure_root(root)?;
         let src = self.source_path(item)?;
         if let Some(target) = &item.moving_to {
-            let dst = self.path(target)?;
+            let dst = Self::path(root, target)?;
             if !directory(&src)? {
                 ensure!(directory(&dst)?, "Dossier déplacé introuvable.");
                 let item = &mut library.items[i];
@@ -284,11 +400,16 @@ impl Store {
         }
         ensure!(directory(&src)?, "Dossier du transfert introuvable.");
         let to = if item.finished {
-            Location::Finished(next_name(&self.root.join(FINISHED), &item.name)?)
+            Location::Finished(next_name(&root.join(FINISHED), &item.name)?)
         } else {
-            Location::Working(next_name(&self.downloads, &item.name)?)
+            Location::Working(next_name(&root.join("En cours"), &item.name)?)
         };
-        let dst = self.path(&to)?;
+        let dst = Self::path(root, &to)?;
+        if library.items[i].location.is_none() {
+            library.items[i]
+                .destination
+                .clone_from(&library.destination);
+        }
         #[cfg(windows)]
         if library.items[i].location.is_none() {
             library.items[i].legacy_layout = true;

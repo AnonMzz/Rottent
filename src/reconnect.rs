@@ -125,6 +125,42 @@ mod tests {
     }
 
     #[gpui::test]
+    fn changing_destination_reconnects_only_after_apply(cx: &mut TestAppContext) {
+        downloading(cx, |d, window, cx, first, sessions| {
+            let old = d.folder.root.clone();
+            let other = tempfile::tempdir().unwrap();
+            d.act(Act::Show(Panel::Destination), window, cx);
+            d.pending_destination = Some(other.path().to_owned());
+            d.act(Act::Close, window, cx);
+            assert!(d.online() && d.folder.root == old && sessions.try_recv().is_err());
+            d.act(Act::Show(Panel::Destination), window, cx);
+            d.pending_destination = Some(other.path().to_owned());
+            d.act(Act::ApplyDestination, window, cx);
+            assert!(matches!(first.commands.try_recv(), Ok(Command::Quit)));
+            let next = sessions.try_recv().unwrap();
+            assert_eq!(d.folder.root, other.path());
+            next.starts(&[]);
+            next.events.send(Event::Ready).unwrap();
+            d.poll(cx);
+            assert!(matches!(
+                next.commands.try_recv(),
+                Ok(Command::Start {
+                    volume: Some(1),
+                    ..
+                })
+            ));
+            d.insert(item(2)).unwrap();
+            assert!(matches!(
+                next.commands.try_recv(),
+                Ok(Command::Start {
+                    volume: Some(0),
+                    ..
+                })
+            ));
+        });
+    }
+
+    #[gpui::test]
     fn reconnects_with_backoff_and_resumes_current_queue_once(cx: &mut TestAppContext) {
         downloading(cx, |d, window, cx, first, sessions| {
             d.insert(item(2)).unwrap();

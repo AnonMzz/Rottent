@@ -7,6 +7,94 @@ fn torrent(number: usize, name: &str) -> Item {
 }
 
 #[test]
+fn changing_destination_keeps_each_transfer_on_its_own_volume() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut store, mut lib) = Store::open(home.path()).unwrap();
+    let initial = store.root.clone();
+    let next = home.path().join("Médiathèque externe");
+    fs::create_dir(&next).unwrap();
+    lib.items.push(torrent(1, "Example"));
+    lib.items.push(torrent(2, "Example"));
+    store.start(&mut lib, 0).unwrap();
+    let old = store.open_path(Some(&lib.items[0])).unwrap();
+    assert!(store.set_destination(&mut lib, old.clone()).is_err());
+    fs::write(old.join("part"), b"original").unwrap();
+    store.set_destination(&mut lib, next.clone()).unwrap();
+    drop(store);
+
+    let (mut store, mut lib) = Store::open(home.path()).unwrap();
+    assert_eq!(store.open_path(None).unwrap(), next);
+    assert_eq!(store.prepare_session(&lib).unwrap().len(), 2);
+    assert!(matches!(
+        store.start(&mut lib, 0).unwrap(),
+        Command::Start {
+            volume: Some(1),
+            ..
+        }
+    ));
+    assert!(matches!(
+        store.start(&mut lib, 1).unwrap(),
+        Command::Start {
+            volume: Some(0),
+            ..
+        }
+    ));
+    let new = store.open_path(Some(&lib.items[1])).unwrap();
+    assert_eq!(new, next.join("En cours/Example"));
+    fs::write(new.join("part"), b"second").unwrap();
+    lib.items[0].finished = true;
+    store.finish(&mut lib, 0).unwrap();
+    store.set_destination(&mut lib, initial.clone()).unwrap();
+    drop(store);
+
+    let (mut store, mut lib) = Store::open(home.path()).unwrap();
+    assert_eq!(store.root, initial);
+    assert_eq!(store.prepare_session(&lib).unwrap().len(), 2);
+    assert!(matches!(
+        store.start(&mut lib, 1).unwrap(),
+        Command::Start {
+            volume: Some(1),
+            ..
+        }
+    ));
+    lib.items[1].finished = true;
+    store.finish(&mut lib, 1).unwrap();
+    assert_eq!(store.prepare_session(&lib).unwrap().len(), 1);
+    for (i, root, data) in [(0, initial, "original"), (1, next, "second")] {
+        let dir = store.open_path(Some(&lib.items[i])).unwrap();
+        assert_eq!(dir, root.join("Terminés/Example"));
+        assert_eq!(fs::read_to_string(dir.join("part")).unwrap(), data);
+    }
+}
+
+#[test]
+fn invalid_or_offline_destination_never_redirects_a_download() {
+    let home = tempfile::tempdir().unwrap();
+    let (mut store, mut lib) = Store::open(home.path()).unwrap();
+    let root = home.path().join("External");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("En cours"), b"obstacle").unwrap();
+    assert!(store.set_destination(&mut lib, root.clone()).is_err());
+    assert!(lib.destination.is_none());
+    assert_eq!(store.root, store.default_root);
+    fs::remove_file(root.join("En cours")).unwrap();
+    store.set_destination(&mut lib, root.clone()).unwrap();
+    lib.items.push(torrent(1, "Same"));
+    store.start(&mut lib, 0).unwrap();
+    fs::rename(&root, home.path().join("Offline")).unwrap();
+    assert!(store.prepare_session(&lib).is_err());
+    store
+        .set_destination(&mut lib, store.default_root.clone())
+        .unwrap();
+    store.prepare_session(&lib).unwrap();
+    lib.items.push(torrent(2, "Same"));
+    store.start(&mut lib, 1).unwrap();
+    assert!(store.start(&mut lib, 0).is_err());
+    assert!(store.open_path(Some(&lib.items[0])).is_err());
+    assert!(!root.exists());
+}
+
+#[test]
 fn readable_folders_survive_restart_and_metadata_changes() {
     let home = tempfile::tempdir().unwrap();
     let (store, mut lib) = Store::open(home.path()).unwrap();
