@@ -81,8 +81,16 @@ def exercise(tmp, image, helper, proto, cut=False):
         cmd = dict(op="start", id=digest, directory="Transfert de test", source={"Torrent": base64.b64encode(torrent).decode()})
         if previous:
             cmd["volume"] = 1
+        if not cut:
+            send(op="limits", download=65536, upload=16384, no_upload=True)
         send(**cmd)
         wait_for(lambda e: 0 < e["done"] < len(DATA))
+        if not cut:
+            started = time.monotonic()
+            limited = wait_for(lambda e: time.monotonic() - started > 2.2)
+            assert limited["done"] < 512 * 1024 and limited["upload"] == 0, limited
+            send(op="limits", download=0, upload=0, no_upload=False)
+            print("Native receive cap and upload toggle verified")
         if cut:
             server.kill()
             server.wait()

@@ -5,6 +5,17 @@ use std::{
     time::Instant,
 };
 
+// The local engine's token bucket must hold a whole BitTorrent block.
+// The S3 helpers can consume a 16 KiB block over several seconds instead.
+pub fn download_shares(bps: u32, local: bool, uploads: u32) -> (u32, u32) {
+    let local_bps = if local {
+        (bps / (uploads + 1)).max(16 * 1024).min(bps)
+    } else {
+        0
+    };
+    (local_bps, (bps - local_bps) / uploads.max(1))
+}
+
 struct Sample {
     at: Instant,
     down: u64,
@@ -61,6 +72,19 @@ impl RateBook {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_busy_cloud_queue_leaves_room_for_a_local_block() {
+        let cap = 64 * 1024;
+        for n in 1..=99 {
+            let (local, remote) = download_shares(cap, true, n);
+            assert!(local >= 16384 && remote > 0);
+            assert!(local + n * remote <= cap);
+            assert_eq!(download_shares(cap, false, n), (0, cap / n));
+            assert_eq!(download_shares(0, true, n), (0, 0));
+        }
+        assert_eq!(download_shares(cap, true, 0).0, cap);
+    }
 
     #[test]
     fn rates_follow_live_counters_and_reset_on_reconnect() {

@@ -73,7 +73,7 @@ def assemble(packages, startup=None):
     rd.add("etc/hosts", b"127.0.0.1 localhost\n")
     rd.add("etc/passwd", b"root:x:0:0:root:/run:/bin/sh\n")
     rd.add("etc/group", b"root:x:0:\n")
-    modules = ["rng-core", "virtio-rng", "fuse", "virtiofs", "vsock",
+    modules = ["rng-core", "virtio-rng", "virtio_balloon", "fuse", "virtiofs", "vsock",
                "vmw_vsock_virtio_transport_common", "vmw_vsock_virtio_transport", "tun", "nf_tables"]
     for i, module in enumerate(modules):
         path = next(packages.glob(f"lib/modules/**/{module}.ko.gz"))

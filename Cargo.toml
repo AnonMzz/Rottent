@@ -1,6 +1,6 @@
 [package]
 name = "rottent"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 publish = false
 
@@ -25,6 +25,7 @@ libc = "0.2"
 sha2 = "0.10"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
+libloading = "0.8.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

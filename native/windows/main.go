@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"net/http"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/anacrolix/torrent"
+	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
 	"github.com/n0madic/go-openvpn/pkg/netstack"
 
@@ -24,28 +25,34 @@ import (
 )
 
 type command struct {
-	Request   uint64
-	URL       string
-	Torrent   bool
-	Op        string
-	ID        string
-	Directory string
-	Volume    uint
-	Legacy    bool
-	Source    cloud.Source
-	Task      cloud.Task
+	Download, Upload uint32
+	NoUpload         bool `json:"no_upload"`
+	Request          uint64
+	Offset           int64
+	URL              string
+	Torrent          bool
+	Op               string
+	ID               string
+	Directory        string
+	Volume           uint
+	Legacy           bool
+	Source           cloud.Source
+	Task             cloud.Task
 }
 
 // Use a single private, pre-allocated folder per job. Legacy multi-file
 // jobs must retain their former inner directory to resume existing pieces.
-func jobStorage(root string, c command) (storage.ClientImplCloser, error) {
+func jobStorage(root string, c command) (*jobFiles, error) {
 	if !filepath.IsLocal(c.Directory) || strings.HasPrefix(c.Directory, ".") ||
 		strings.ContainsAny(c.Directory, "/\\:") {
 		return nil, errors.New("invalid folder")
 	}
 	dir := filepath.Join(root, c.Directory)
 	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("folder unavailable")
 	}
 	opts := storage.NewFileClientOpts{ClientBaseDir: dir}
@@ -57,7 +64,37 @@ func jobStorage(root string, c command) (storage.ClientImplCloser, error) {
 			return o.Info.BestName()
 		}
 	}
-	return storage.NewFileOpts(opts), nil
+	return &jobFiles{ClientImplCloser: storage.NewFileOpts(opts), failed: make(chan error, 1)}, nil
+}
+
+// Metadata for magnets can arrive after AddTorrentSpec returns. Capture
+// both deferred file creation errors and asynchronous chunk write errors.
+type jobFiles struct {
+	storage.ClientImplCloser
+	failed chan error
+}
+
+func (s *jobFiles) fail(err error) {
+	select {
+	case s.failed <- err:
+	default:
+	}
+}
+
+func (s *jobFiles) OpenTorrent(ctx context.Context, info *metainfo.Info, hash metainfo.Hash) (storage.TorrentImpl, error) {
+	impl, err := s.ClientImplCloser.OpenTorrent(ctx, info, hash)
+	if err != nil {
+		s.fail(err)
+	}
+	return impl, err
+}
+
+func writeFailure(id string, err error) event {
+	reason := "write"
+	if cloud.IsDiskFull(err) {
+		reason = "disk_full"
+	}
+	return event{"event": "failed", "id": id, "reason": reason}
 }
 
 type counter struct {
@@ -74,12 +111,13 @@ func (a counter) rates(b counter) (int64, int64) {
 }
 
 type job struct {
-	files   storage.ClientImplCloser
+	legacy  bool
+	files   *jobFiles
 	t       *torrent.Torrent
 	started time.Time
 	active  bool
 	stats   counter
-	peers   map[string]counter
+	peers   cloud.PeerRates
 }
 
 type event map[string]any
@@ -89,10 +127,27 @@ func specFor(c command) (*torrent.TorrentSpec, error) {
 }
 
 func (j *job) report(id string, now time.Time) (event, bool) {
+	select {
+	case err := <-j.files.failed:
+		return writeFailure(id, err), true
+	default:
+	}
 	t := j.t
+	var paths []string
 	if !j.active {
 		select {
 		case <-t.GotInfo():
+			for _, f := range t.Files() {
+				fi := f.FileInfo()
+				if strings.ContainsAny(fi.Attr, "pl") {
+					continue
+				}
+				path := fi.DisplayPath(t.Info())
+				if j.legacy {
+					path = strings.Join(fi.PathComponents(t.Info()), "/")
+				}
+				paths = append(paths, path)
+			}
 			t.DownloadAll()
 			j.active = true
 		default:
@@ -106,24 +161,15 @@ func (j *job) report(id string, now time.Time) (event, bool) {
 	current := counter{stats.BytesReadData.Int64(), stats.BytesWrittenData.Int64(), now}
 	down, up := j.stats.rates(current)
 	j.stats = current
-	peers := make([]event, 0, stats.ActivePeers)
-	counts := map[string]counter{}
-	for _, p := range t.PeerConns() {
-		address := p.RemoteAddr.String()
-		if _, err := netip.ParseAddrPort(address); err != nil {
-			continue
-		}
-		s := p.Stats()
-		n := counter{s.BytesReadData.Int64(), s.BytesWrittenData.Int64(), now}
-		rx, tx := j.peers[address].rates(n)
-		counts[address] = n
-		peers = append(peers, event{"address": address, "received": n.down, "download": rx, "upload": tx})
-	}
-	j.peers = counts
+	peers := j.peers.Snapshot(t, now)
 	checking := stats.PiecesHashing+stats.PiecesQueuedForHash > 0
 	finished := !checking && t.Complete().Bool()
-	return event{"event": "progress", "id": id, "name": t.Name(), "total": t.Length(), "done": t.BytesCompleted(),
-		"checking": checking, "finished": finished, "peers": peers, "download": down, "upload": up}, finished
+	reply := event{"event": "progress", "id": id, "name": t.Name(), "total": t.Length(), "done": t.BytesCompleted(),
+		"checking": checking, "finished": finished, "peers": peers, "download": down, "upload": up}
+	if len(paths) > 0 {
+		reply["files"] = paths
+	}
+	return reply, finished
 }
 
 func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
@@ -163,7 +209,10 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 	files := storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: root})
 	defer files.Close()
 	network := newTunnel(stack)
-	client, err := network.start(files)
+	directS3 := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}
+	limits := command{}
+	down, up := cloud.NewLimiter(0), cloud.NewLimiter(0)
+	client, err := network.start(files, down, up)
 	if err != nil {
 		return "setup"
 	}
@@ -199,6 +248,7 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 		}
 	}()
 	pending := map[uint64]context.CancelFunc{}
+	reads := map[uint64]chan int64{}
 	defer func() {
 		for _, cancel := range pending {
 			cancel()
@@ -228,6 +278,7 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 				if cancel := pending[id]; cancel != nil {
 					cancel()
 					delete(pending, id)
+					delete(reads, id)
 				}
 			}
 			if out.Encode(response) != nil {
@@ -238,6 +289,25 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 				return ""
 			}
 			switch c.Op {
+			case "limits":
+				limits = c
+				cloud.SetLimit(down, c.Download)
+				cloud.SetLimit(up, c.Upload)
+				for _, j := range jobs {
+					if limits.NoUpload {
+						j.t.DisallowDataUpload()
+					} else {
+						j.t.AllowDataUpload()
+					}
+				}
+			case "video_read":
+				if ch := reads[c.Request]; ch != nil {
+					select {
+					case ch <- c.Offset:
+					default:
+						pending[c.Request]()
+					}
+				}
 			case "cancel_cloud":
 				if cancel := pending[c.Request]; cancel != nil {
 					cancel()
@@ -245,6 +315,10 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 			case "cloud":
 				ctx, cancel := context.WithCancel(context.Background())
 				pending[c.Request] = cancel
+				if c.Task.Action == "video" {
+					ch := make(chan int64, 1)
+					reads[c.Request], c.Task.Reads = ch, ch
+				}
 				go func(c command) {
 					if c.Task.Volume >= uint(len(roots)) {
 						select {
@@ -253,7 +327,7 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 						}
 						return
 					}
-					cloud.Run(ctx, c.Task, client, &http.Transport{DialContext: network.DialContext}, roots[c.Task.Volume], func(e cloud.Event) {
+					cloud.Run(ctx, c.Task, client, c.Task.Transport(network.DialContext, directS3.DialContext), roots[c.Task.Volume], func(e cloud.Event) {
 						e["event"] = "cloud"
 						e["request"] = c.Request
 						select {
@@ -270,23 +344,37 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 					case <-done:
 					}
 				}(c)
-			case "stop":
+			case "stop", "release":
 				stop(c.ID)
+				if c.Op == "release" && out.Encode(event{"event": "released", "id": c.ID}) != nil {
+					return ""
+				}
 			case "start":
 				stop(c.ID)
 				spec, err := specFor(c)
+				failure := event{"event": "failed", "id": c.ID}
 				if err == nil && c.Volume < uint(len(roots)) {
 					if store, err := jobStorage(roots[c.Volume], c); err == nil {
+						spec.DisallowDataUpload = limits.NoUpload
 						spec.Storage = store
 						t, _, e := client.AddTorrentSpec(spec)
 						if e == nil {
-							jobs[c.ID] = &job{t: t, files: store, started: time.Now()}
+							t.SetOnWriteChunkError(func(err error) {
+								store.fail(err)
+								t.DisallowDataDownload()
+							})
+							jobs[c.ID] = &job{legacy: c.Legacy, t: t, files: store, started: time.Now()}
 							continue
 						}
+						if cloud.IsDiskFull(e) {
+							failure = writeFailure(c.ID, e)
+						}
 						store.Close()
+					} else {
+						failure = writeFailure(c.ID, err)
 					}
 				}
-				if out.Encode(event{"event": "failed", "id": c.ID}) != nil {
+				if out.Encode(failure) != nil {
 					return ""
 				}
 			}

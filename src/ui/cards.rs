@@ -6,17 +6,23 @@ fn eta(item: &Item) -> String {
     let Some(p) = &item.live else {
         return String::new();
     };
-    if p.checking || p.download == 0 || p.total <= p.done {
+    if item.cloud.is_some() || p.checking || p.download == 0 || p.total <= p.done {
         return String::new();
     }
-    let seconds = (p.total - p.done).div_ceil(p.download);
+    format!(
+        "  ·  {}",
+        remaining((p.total - p.done).div_ceil(p.download))
+    )
+}
+
+fn remaining(seconds: u64) -> String {
     let time = match seconds {
         0..60 => format!("{seconds} s"),
         60..3600 => format!("{} min", seconds / 60),
         3600..86400 => format!("{} h {:02}", seconds / 3600, seconds / 60 % 60),
         _ => format!("{} j {} h", seconds / 86400, seconds / 3600 % 24),
     };
-    format!("  ·  Fin dans {time}")
+    format!("Fin dans {time}")
 }
 
 fn rate(value: Option<u64>) -> String {
@@ -162,7 +168,11 @@ impl<'a> Peers<'a> {
             .py(px(12.))
             .gap(px(6.));
         if self.rows.is_empty() {
-            return panel.child(text("Aucun pair connecté pour le moment.", 13., SUB).py(px(8.)));
+            return panel.child(
+                text("Aucun pair connecté pour le moment.", 13., SUB)
+                    .debug_selector(|| "no-connected-peer".into())
+                    .py(px(8.)),
+            );
         }
         if !self.groups.is_empty() {
             let mut labels = self
@@ -337,12 +347,17 @@ impl<'a> Peers<'a> {
 impl Desk {
     pub(super) fn item(&self, i: usize, item: &Item, cx: &Context<Self>) -> Div {
         let live = item.live.as_ref();
-        let active = item.active() && self.online();
+        let videos = item.videos.as_deref().unwrap_or_default();
+        let playable = item.finished && !videos.is_empty();
+        let queued = self.queued(item);
+        let active = item.active() && self.online() && !queued;
         let peers = Peers::new(item);
         let checking = live.is_some_and(|p| p.checking);
         let ratio = item.ratio();
         let color = if item.finished {
             GREEN
+        } else if item.failure.is_some() {
+            0x9a3535
         } else if active {
             VIOLET
         } else {
@@ -350,10 +365,12 @@ impl Desk {
         };
         let glyph = if item.finished {
             "done"
-        } else if item.failed {
+        } else if item.failure.is_some() {
             "alert"
         } else if item.paused {
             "pause"
+        } else if queued {
+            "loader-circle"
         } else if !active {
             "lock"
         } else {
@@ -361,16 +378,28 @@ impl Desk {
         };
         let status = if item.finished {
             "Terminé"
-        } else if item.failed {
-            "Échec du transfert"
+        } else if let Some(reason) = item.failure {
+            reason.label()
         } else if item.paused {
             "En pause"
+        } else if queued {
+            "En file d’attente"
         } else if !active {
             "En attente du VPN"
-        } else if item.cloud.is_some() && !self.drive.uploading(&item.id) {
-            "En file d’attente"
-        } else if item.cloud.is_some() && live.is_some() {
-            "Transfert en cours"
+        } else if let Some(t) = &item.cloud
+            && let Some(p) = live
+        {
+            if t.confirmed == p.total && p.total > 0 {
+                "Finalisation S3…"
+            } else if p.done == p.total && p.total > 0 {
+                "Envoi vers S3"
+            } else if item.card.buffer_full {
+                "Tampon plein · Envoi en cours"
+            } else if p.peers.is_empty() && p.download == 0 && p.upload == 0 {
+                "Recherche de pairs…"
+            } else {
+                "Transfert en cours"
+            }
         } else if checking {
             "Vérification…"
         } else if live.is_none() {
@@ -398,6 +427,14 @@ impl Desk {
                 format!("{} sur {}", bytes(item.done), bytes(item.total))
             };
             subtitle.push_str(&format!("  ·  {amount}{}", eta(item)));
+            if active && item.cloud.is_some() && live.is_some() {
+                subtitle.push_str(" reçus");
+            }
+        }
+        if (!active || item.finished)
+            && let Some(t) = &item.cloud
+        {
+            subtitle.push_str(&format!("  ·  {}", self.drive.label(t)));
         }
         let heading = row()
             .gap(px(13.))
@@ -426,11 +463,56 @@ impl Desk {
                             .font_weight(FontWeight::SEMIBOLD)
                             .truncate(),
                     )
-                    .child(text(subtitle, 13., SUB).truncate()),
+                    .child(
+                        text(
+                            subtitle,
+                            13.,
+                            if item.failure.is_some() { color } else { SUB },
+                        )
+                        .truncate(),
+                    ),
             )
-            .when(item.total > 0, |d| {
+            .when(playable, |d| {
+                let multiple = videos.len() > 1;
+                let label = if multiple {
+                    format!("{} vidéos", videos.len())
+                } else {
+                    "Lire".to_owned()
+                };
+                let action = if multiple {
+                    Act::Expand(i)
+                } else {
+                    Act::PlayLocal(i, 0)
+                };
+                d.child(
+                    button(cx, ("local-video", i), action)
+                        .debug_selector(move || format!("local-video-{i}"))
+                        .h(px(36.))
+                        .px(px(15.))
+                        .gap(px(7.))
+                        .rounded_full()
+                        .bg(rgb(VIOLET))
+                        .hover(|s| s.bg(rgb(0x5333e8)))
+                        .child(icon("video-play", 15., WHITE))
+                        .child(text(label, 14., WHITE).font_weight(FontWeight::SEMIBOLD))
+                        .when(multiple, |b| {
+                            b.child(icon(
+                                if item.card.expanded {
+                                    "chevron-up"
+                                } else {
+                                    "chevron-down"
+                                },
+                                15.,
+                                WHITE,
+                            ))
+                        }),
+                )
+            })
+            .when(!playable && item.total > 0, |d| {
                 let pct = if item.finished {
                     "100 %".to_string()
+                } else if item.done > 0 && ratio < 0.001 {
+                    "< 0,1 %".to_string()
                 } else {
                     format!("{:.1} %", (ratio * 100.).min(99.9)).replace('.', ",")
                 };
@@ -479,11 +561,15 @@ impl Desk {
                         cx,
                         ("remove", i),
                         "bin",
-                        "Retirer de la file et conserver les fichiers",
+                        "Retirer le torrent ou supprimer ses fichiers",
                         Act::Remove(i),
                     )),
             );
-        let bar = div().h_full().rounded_full().bg(rgb(color));
+        let bar = div()
+            .h_full()
+            .rounded_full()
+            .bg(rgb(color))
+            .when(item.done > 0, |b| b.min_w(px(3.)));
         let fill = if active && (live.is_none() || checking) {
             bar.w(relative(0.22))
                 .with_animation(
@@ -523,17 +609,47 @@ impl Desk {
                         .child(fill),
                 )
             })
-            .when(active && item.cloud.is_some(), |d| {
-                let t = item.cloud.as_ref().unwrap();
+            .when_some(item.cloud.as_ref().filter(|_| active), |d, t| {
+                let info = self.drive.label(t).to_owned();
                 d.child(
-                    row().gap(px(8.)).child(icon("cloud", 16., DEEP)).child(
-                        text(
-                            format!("{}  ·  {} fichier(s) envoyé(s)", t.bucket, t.completed),
-                            13.,
-                            DEEP,
+                    row()
+                        .gap(px(6.))
+                        .child(icon("arrow-down", 17., VIOLET))
+                        .child(text("Torrent", 13., SUB))
+                        .child(
+                            text(rate(live.map(|p| p.download)), 14., DEEP)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_none()
+                                .debug_selector(|| "s3-receive-rate".into()),
                         )
-                        .truncate(),
-                    ),
+                        .child(div().w(px(10.)))
+                        .child(icon("arrow-up", 17., GREEN))
+                        .child(text("S3 direct", 13., SUB))
+                        .child(
+                            text(rate(live.map(|p| p.upload)), 14., GREEN)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .flex_none()
+                                .debug_selector(|| "s3-upload-rate".into()),
+                        )
+                        .child(div().flex_1())
+                        .child(icon("cloud", 16., DEEP))
+                        .child(text(info, 13., DEEP).truncate().min_w_0())
+                        .when(self.drive.uploading(&item.id), |r| {
+                            let time = match item.card.eta_seconds {
+                                Some(seconds) => remaining(seconds),
+                                None if item.total > 0 && item.done == item.total => {
+                                    "Finalisation…".into()
+                                }
+                                None => "Estimation…".into(),
+                            };
+                            r.child(
+                                text(format!("· {time}"), 13., DEEP)
+                                    .flex_none()
+                                    .debug_selector(|| "s3-eta".into()),
+                            )
+                            .child(div().mx(px(3.)).w(px(1.)).h(px(16.)).bg(rgb(LINE)))
+                            .child(peers.toggle(i, item, cx))
+                        }),
                 )
             })
             .when(active && item.cloud.is_none(), |d| {
@@ -561,6 +677,69 @@ impl Desk {
             .border_1()
             .border_color(rgb(if item.card.expanded { 0xc8bcff } else { LINE }))
             .child(content)
+            .when(
+                item.finished && item.card.expanded && videos.len() > 1,
+                |d| {
+                    let list = col()
+                        .id(("local-files", i))
+                        .max_h(px(216.))
+                        .overflow_y_scroll()
+                        .p(px(8.))
+                        .border_t_1()
+                        .border_color(rgb(LINE));
+                    d.child(list.children(videos.iter().enumerate().map(|(n, path)| {
+                        let name = path
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_string();
+                        let format = path
+                            .extension()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_ascii_uppercase();
+                        let folder = path.parent().and_then(|d| d.file_name());
+                        let original = path.display().to_string();
+                        button(cx, ("local-file", n), Act::PlayLocal(i, n))
+                            .debug_selector(move || format!("file-{i}-{n}"))
+                            .group("episode")
+                            .justify_start()
+                            .gap(px(12.))
+                            .h(px(44.))
+                            .px(px(12.))
+                            .hover(|s| s.bg(rgb(0xf5f3ff)))
+                            .child(
+                                row()
+                                    .size(px(26.))
+                                    .rounded_full()
+                                    .justify_center()
+                                    .flex_none()
+                                    .bg(rgb(0xf1edff))
+                                    .group_hover("episode", |s| s.bg(rgb(PALE)))
+                                    .child(icon("video-play", 13., DEEP)),
+                            )
+                            .child(text(name, 14., INK).flex_1().min_w_0().truncate())
+                            .when_some(folder, |b, dir| {
+                                b.child(
+                                    text(dir.to_string_lossy().to_string(), 12., SUB)
+                                        .max_w(px(140.))
+                                        .truncate(),
+                                )
+                            })
+                            .child(
+                                text(format, 11., SUB)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .bg(rgb(SIDE))
+                                    .px(px(7.))
+                                    .py(px(3.))
+                                    .rounded(px(6.)),
+                            )
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(original.clone()).build(window, cx)
+                            })
+                    })))
+                },
+            )
             .when(active && item.card.expanded, |d| {
                 d.child(appear(peers.table(i, item, cx), ("expanded", i), -14.))
             })

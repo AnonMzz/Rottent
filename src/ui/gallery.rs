@@ -38,6 +38,66 @@ pub(super) fn controls(grid: bool, cx: &Context<Desk>) -> Div {
     group
 }
 
+pub(super) fn loading(grid: bool, columns: usize, width: f32, height: f32) -> Div {
+    let line = |fraction| {
+        div()
+            .rounded_full()
+            .bg(rgb(0xddddef))
+            .h(px(10.))
+            .w(relative(fraction))
+    };
+    let mut rows = col().flex_none().gap(px(14.));
+    if grid {
+        for _ in 0..3 {
+            rows = rows.child(row().gap(px(14.)).children((0..columns).map(|i| {
+                col()
+                    .w(px(width))
+                    .h(px(height + 95.))
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(height))
+                            .rounded(px(12.))
+                            .bg(rgb(0xe4e4f5)),
+                    )
+                    .child(line(if i % 2 == 0 { 0.83 } else { 0.64 }))
+                    .child(line(0.5))
+                    .child(div().rounded_full().w(px(90.)).h(px(30.)).bg(rgb(SIDE)))
+            })));
+        }
+    } else {
+        for i in 0..12 {
+            rows = rows.child(
+                row()
+                    .h(px(64.))
+                    .px(px(15.))
+                    .gap(px(16.))
+                    .rounded(px(12.))
+                    .bg(rgb(WHITE))
+                    .child(
+                        col()
+                            .flex_1()
+                            .gap(px(10.))
+                            .child(line(if i % 2 == 0 { 0.76 } else { 0.61 }))
+                            .child(line(0.38)),
+                    )
+                    .child(div().w(px(90.)).h(px(30.)).rounded_full().bg(rgb(SIDE))),
+            );
+        }
+    }
+    div()
+        .size_full()
+        .overflow_hidden()
+        .pr(px(11.))
+        .debug_selector(|| "catalog-loading".into())
+        .child(rows.with_animation(
+            "search-skeleton",
+            Animation::new(Duration::from_millis(1400)).repeat(),
+            |d, t| d.opacity(0.73 + 0.25 * (t * std::f32::consts::TAU).cos()),
+        ))
+}
+
 fn placeholder(title: &str, kind: &str) -> Div {
     let palette = [
         (0x4c4088, 0x151633),

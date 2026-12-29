@@ -201,6 +201,10 @@ impl Media {
 }
 
 pub(super) fn thumbnail(data: Vec<u8>) -> Result<Arc<RenderImage>> {
+    resized(data, 380, 570)
+}
+
+pub(crate) fn resized(data: Vec<u8>, width: u32, height: u32) -> Result<Arc<RenderImage>> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     ensure!(matches!(
         reader.format(),
@@ -213,7 +217,7 @@ pub(super) fn thumbnail(data: Vec<u8>) -> Result<Arc<RenderImage>> {
     reader.limits(limits);
     let image = reader.decode()?;
     ensure!(image.width() >= 32 && image.height() >= 32);
-    let mut pixels = image.thumbnail(380, 570).into_rgba8();
+    let mut pixels = image.thumbnail(width, height).into_rgba8();
     // GPUI expects BGRA in its texture atlas.
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);

@@ -1,6 +1,6 @@
 mod credentials;
 mod storage;
-use crate::protocol::{Command, Progress, Source};
+use crate::protocol::{Command, Failure, Progress, Source};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
 pub use credentials::Credentials;
@@ -12,6 +12,23 @@ use std::{
     path::{Path, PathBuf},
 };
 use storage::Location;
+
+impl Failure {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DiskFull => "Disque plein",
+            Self::Write => "Écriture impossible sur le disque",
+            Self::Other => "Échec du transfert",
+        }
+    }
+
+    pub fn message(error: &anyhow::Error) -> String {
+        match Self::from_error(error) {
+            Self::DiskFull => "Disque plein. Libère de l’espace, puis réessaie.".into(),
+            _ => error.to_string(),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Order {
@@ -26,7 +43,10 @@ pub enum Order {
 
 #[derive(Default)]
 pub struct Card {
+    pub running: bool,
     pub expanded: bool,
+    pub buffer_full: bool,
+    pub eta_seconds: Option<u64>,
     pub peer_scroll: gpui::ScrollHandle,
     pub order: Order,
     pub reverse: bool,
@@ -39,6 +59,9 @@ pub struct Item {
     pub id: String,
     pub name: String,
     pub source: Source,
+    // Resolved file names, including magnets. S3 paths include the torrent root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<crate::cloud::Target>,
     pub paused: bool,
@@ -55,12 +78,14 @@ pub struct Item {
     legacy_layout: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moving_to: Option<Location>,
-    #[serde(skip)]
-    pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<Failure>,
     #[serde(skip)]
     pub live: Option<Progress>,
     #[serde(skip)]
     pub card: Card,
+    #[serde(skip)]
+    pub videos: Option<Vec<PathBuf>>,
 }
 
 impl Item {
@@ -70,6 +95,7 @@ impl Item {
             id,
             name,
             source,
+            files: Vec::new(),
             cloud: None,
             paused: false,
             finished: false,
@@ -80,9 +106,10 @@ impl Item {
             #[cfg(windows)]
             legacy_layout: false,
             moving_to: None,
-            failed: false,
+            failure: None,
             live: None,
             card: Card::default(),
+            videos: None,
         }
     }
 
@@ -152,8 +179,50 @@ impl Item {
         ))
     }
 
+    pub fn has_local_files(&self) -> bool {
+        self.location.is_some() && self.cloud.as_ref().is_none_or(|t| t.local)
+    }
+
+    // Older entries predate the file manifest. Recover it from the torrent
+    // itself, never by assuming everything in the directory belongs to us.
+    pub fn removal_files(&self) -> Result<Vec<String>> {
+        if !self.files.is_empty() {
+            return Ok(self.files.clone());
+        }
+        let Source::Torrent(raw) = &self.source else {
+            return Ok(Vec::new());
+        };
+        let bytes = BASE64_STANDARD.decode(raw)?;
+        let meta = torrent_from_bytes(&bytes)?;
+        ensure!(
+            meta.info_hash.as_string() == self.id,
+            "Torrent différent du transfert."
+        );
+        let multi = meta.info.data.files.is_some();
+        let info = meta.info.data.validate()?;
+        let include_root = self.cloud.is_some();
+        #[cfg(windows)]
+        let include_root = include_root || self.legacy_layout;
+        let prefix = if multi && include_root {
+            format!("{}/", info.name().context("Nom de dossier manquant.")?)
+        } else {
+            String::new()
+        };
+        Ok(info
+            .iter_file_details()
+            .filter(|f| !f.attrs().padding && !f.attrs().symlink)
+            .map(|f| format!("{prefix}{}", f.filename.to_vec().join("/")))
+            .collect())
+    }
+
     pub fn active(&self) -> bool {
-        !self.paused && !self.finished && !self.failed
+        !self.paused && !self.finished && self.failure.is_none()
+    }
+
+    pub fn fail(&mut self, reason: Failure) {
+        self.failure = Some(reason);
+        self.paused = true;
+        self.idle();
     }
 
     pub fn ratio(&self) -> f32 {
@@ -165,6 +234,12 @@ impl Item {
     }
 
     pub fn idle(&mut self) {
+        if !self.finished
+            && let Some(target) = &self.cloud
+            && !target.local
+        {
+            self.done = target.confirmed;
+        }
         self.live = None;
         self.card = Card::default();
     }
@@ -211,6 +286,10 @@ pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
+    #[serde(default)]
+    pub limits: crate::limits::Settings,
+    #[serde(default)]
+    pub updates: crate::update::Settings,
     pub items: Vec<Item>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination: Option<PathBuf>,
@@ -270,7 +349,7 @@ impl Store {
             .open(folder.join("lock"))?;
         lock.try_lock().context("Rottent est déjà ouvert.")?;
         let path = folder.join("library.json");
-        let library: Library = if path.try_exists()? {
+        let mut library: Library = if path.try_exists()? {
             serde_json::from_reader(std::io::BufReader::new(File::open(path)?))
                 .context("La bibliothèque est illisible. Le fichier d’origine est conservé.")?
         } else {
@@ -286,6 +365,9 @@ impl Store {
                 .all(|i| i.id.len() == 40 && i.id.bytes().all(|b| b.is_ascii_hexdigit())),
             "Identifiant de téléchargement incorrect."
         );
+        for item in &mut library.items {
+            item.idle();
+        }
         let root = library
             .destination
             .clone()

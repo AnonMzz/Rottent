@@ -99,14 +99,14 @@ impl Desk {
                 Placement::Cloud,
                 "cloud",
                 "S3 uniquement".into(),
-                format!("{} · Sans copie locale", cfg.bucket),
+                format!("Sans copie locale · {}", cfg.label()),
             ),
             (
                 "s3-both",
                 Placement::Both,
                 "download",
                 format!("S3 et {device}"),
-                "Une copie dans le bucket et une sur le disque".into(),
+                format!("Copie locale et envoi vers {}", cfg.label()),
             ),
             (
                 "pc-only",
@@ -148,17 +148,26 @@ impl Desk {
             );
         }
         card.child(
-            row()
-                .gap(px(7.))
-                .child(icon(if cfg.encrypt { "lock" } else { "cloud" }, 15., DEEP))
+            col()
+                .gap(px(6.))
+                .child(
+                    row()
+                        .gap(px(7.))
+                        .child(icon(if cfg.encrypt { "lock" } else { "cloud" }, 15., DEEP))
+                        .child(text(
+                            if cfg.encrypt {
+                                "Contenu et noms chiffrés sur S3 en AES-256."
+                            } else {
+                                "La copie S3 sera envoyée sans chiffrement AES."
+                            },
+                            13.,
+                            DEEP,
+                        )),
+                )
                 .child(text(
-                    if cfg.encrypt {
-                        "Contenu et noms chiffrés sur S3 en AES-256."
-                    } else {
-                        "La copie S3 sera envoyée sans chiffrement AES."
-                    },
+                    "Envoi S3 hors VPN intégré. Le fournisseur voit ton IP de sortie.",
                     13.,
-                    DEEP,
+                    SUB,
                 )),
         )
     }
@@ -210,8 +219,11 @@ impl Desk {
             );
         }
         side = side
+            .child(col().mx(px(16.)).mt(px(12.)).rounded(px(14.)).p(px(10.)).gap(px(4.)).bg(rgba(0xffffffc0))
+                .child(switch(cx,"online-art","Bannières",A::Covers,!f.offline_art).justify_start())
+                .child(text("Titres recherchés sur Cinemeta via le VPN, même après déchiffrement. Images de MetaHub.",12.,SUB).px(px(8.)).pb(px(5.))))
             .child(div().flex_1())
-            .child(col().items_center().mb(px(24.)).child(self.cat.clone()));
+            .child(col().items_center().mb(px(24.)).child(moka::view(&self.cat, 0.4)));
         let mut content = col().gap(px(16.)).flex_none().child(
             col()
                 .gap(px(5.))
@@ -244,7 +256,7 @@ impl Desk {
                 .child(col().p(px(13.)).gap(px(5.)).rounded(px(13.)).bg(rgb(PAPER))
                     .child(switch(cx,"s3-aes","Chiffrer avant l’envoi",A::ToggleEncrypt,f.encrypt).justify_start())
                     .child(text("AES-256-GCM protège le contenu, le nom et les dossiers. La taille des objets reste visible.",13.,SUB).px(px(8.))))
-                .child(field("Clé de chiffrement",&f.password,6,true).flex_none())
+                .child(field("Clé de chiffrement",&f.password,7,true).flex_none())
                 .child(text("Garde une copie de ta clé. Sans elle, les fichiers chiffrés sont irrécupérables. Tu peux aussi saisir une ancienne clé pour les relire.",13.,SUB))
                 .child(row().gap(px(9.)).child(icon("lock",16.,DEEP)).child(text("Les clés S3 et AES sont enregistrées en clair dans s3.json sur cet appareil.",13.,DEEP).flex_1()));
         } else {
@@ -282,35 +294,37 @@ impl Desk {
             content = content
                 .child(providers)
                 .child(
-                    field(
-                        if f.r2 {
-                            "ID de compte Cloudflare ou URL R2"
-                        } else {
-                            "Point d’accès HTTPS"
-                        },
-                        &f.endpoint,
-                        1,
-                        false,
-                    )
-                    .flex_none(),
-                )
-                .child(
                     row()
                         .gap(px(14.))
-                        .child(field("Nom du bucket", &f.bucket, 2, false))
+                        .child(field(
+                            if f.r2 {
+                                "ID de compte Cloudflare ou URL R2"
+                            } else {
+                                "Point d’accès HTTPS"
+                            },
+                            &f.endpoint,
+                            1,
+                            false,
+                        ))
                         .when(!f.r2, |r| {
                             r.child(
                                 div()
                                     .w(px(150.))
-                                    .child(field("Région", &f.region, 3, false)),
+                                    .child(field("Région", &f.region, 2, false)),
                             )
                         }),
                 )
                 .child(
                     row()
                         .gap(px(14.))
-                        .child(field("Identifiant de clé", &f.access, 4, true))
-                        .child(field("Clé secrète", &f.secret, 5, true)),
+                        .child(field("Nom du bucket", &f.bucket, 3, false))
+                        .child(field("Nom affiché (facultatif)", &f.alias, 4, false)),
+                )
+                .child(
+                    row()
+                        .gap(px(14.))
+                        .child(field("Identifiant de clé", &f.access, 5, true))
+                        .child(field("Clé secrète", &f.secret, 6, true)),
                 );
         }
         let actions = if self.drive.unlink {
@@ -411,97 +425,143 @@ impl Desk {
             )
     }
 
-    pub(super) fn drive_view(&self, cx: &Context<Self>) -> Div {
-        let drive = &self.drive;
-        if let Some(f) = &drive.form {
+    pub(super) fn drive_view(&mut self, window: &Window, cx: &Context<Self>) -> Div {
+        let online = self.online();
+        if let Some(f) = &self.drive.form {
             return self.drive_form(f, cx);
         }
+        let vpn = self.vpn_button(cx);
+        let drive = &mut self.drive;
         let Some(cfg) = &drive.config else {
             return col();
         };
         let busy = drive.busy();
+        let listing = drive.listing();
+        let filter = drive.prefix.read(cx).value().trim().to_lowercase();
+        let mut videos = Vec::new();
+        let mut docs = Vec::new();
+        let mut total = 0;
+        for (i, obj) in drive.objects.iter().enumerate() {
+            let file = obj.name.as_ref().unwrap_or(&obj.key);
+            let clip = cinema::Clip::from_object(obj);
+            if !filter.is_empty()
+                && !file.to_lowercase().contains(&filter)
+                && !clip
+                    .as_ref()
+                    .is_some_and(|c| drive.cinema.title(c).to_lowercase().contains(&filter))
+            {
+                continue;
+            }
+            if let Some(clip) = clip {
+                videos.push((i, clip))
+            } else {
+                docs.push(i)
+            }
+            total += obj.size;
+        }
+        let count = videos.len() + docs.len();
+        let details = format!(
+            "{} · {} · {}",
+            cfg.bucket,
+            cfg.region,
+            if cfg.encrypt {
+                "AES-256 activé"
+            } else {
+                "Sans chiffrement AES"
+            }
+        );
         let mut view = col()
             .size_full()
             .px(px(33.))
-            .pb(px(16.))
-            .gap(px(13.))
+            .pt(px(24.))
+            .pb(px(14.))
+            .gap(px(20.))
             .child(
                 row()
+                    .gap(px(10.))
                     .flex_none()
-                    .gap(px(11.))
                     .child(
-                        row()
-                            .size(px(45.))
-                            .justify_center()
-                            .rounded(px(14.))
-                            .bg(rgb(PALE))
-                            .child(icon("cloud", 24., DEEP)),
+                        button(cx, "back-library", Act::Cloud(A::Back))
+                            .debug_selector(|| "arrow-left".into())
+                            .size(px(39.))
+                            .rounded_full()
+                            .bg(rgb(WHITE))
+                            .border_1()
+                            .border_color(rgb(LINE))
+                            .hover(|s| s.bg(rgb(PALE)))
+                            .child(icon("arrow-left", 19., DEEP))
+                            .tooltip(|w, cx| Tooltip::new("Retour à la bibliothèque").build(w, cx)),
                     )
                     .child(
                         col()
                             .flex_1()
                             .min_w_0()
-                            .gap(px(3.))
+                            .gap(px(2.))
+                            .id("bucket-name")
                             .child(
-                                text(cfg.bucket.clone(), 21., INK)
+                                text(cfg.label().to_owned(), 21., INK)
                                     .font_weight(FontWeight::BOLD)
                                     .truncate(),
                             )
-                            .child(text(
-                                format!(
-                                    "{}  ·  {}",
-                                    cfg.region,
-                                    if cfg.encrypt {
-                                        "AES-256 activé"
-                                    } else {
-                                        "Sans chiffrement AES"
-                                    }
-                                ),
-                                13.,
-                                SUB,
-                            )),
-                    )
-                    .child(pill(
-                        cx,
-                        "drive-edit",
-                        "settings-2",
-                        "Réglages",
-                        Act::Cloud(A::Edit),
-                        false,
-                    )),
-            )
-            .child(
-                row()
-                    .flex_none()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&drive.prefix).cleanable(true)),
+                            .child(
+                                row()
+                                    .gap(px(5.))
+                                    .when(cfg.encrypt, |r| r.child(icon("lock", 12., SUB)))
+                                    .child(
+                                        text(
+                                            if !drive.loaded {
+                                                cfg.bucket.clone()
+                                            } else {
+                                                format!(
+                                                    "{} fichier{}  ·  {}",
+                                                    count,
+                                                    if count > 1 { "s" } else { "" },
+                                                    bytes(total)
+                                                )
+                                            },
+                                            12.,
+                                            SUB,
+                                        )
+                                        .truncate(),
+                                    ),
+                            )
+                            .tooltip(move |w, cx| Tooltip::new(details.clone()).build(w, cx)),
                     )
                     .when(!drive.filter.is_empty(), |r| {
                         r.child(
                             button(cx, "all-objects", Act::Cloud(A::Open))
-                                .h(px(36.))
-                                .px(px(9.))
-                                .hover(|r| r.bg(rgb(SIDE)))
+                                .p(px(7.))
+                                .hover(|s| s.bg(rgb(PALE)))
                                 .child(text("Tout le bucket", 13., DEEP)),
                         )
                     })
-                    .child(pill(
+                    .child(
+                        div()
+                            .w(px(252.))
+                            .min_w_0()
+                            .child(Input::new(&drive.prefix).cleanable(true)),
+                    )
+                    .child(tool(
                         cx,
                         "drive-filter",
                         "refresh",
                         "Actualiser",
                         Act::Cloud(A::Refresh),
-                        false,
-                    )),
+                    ))
+                    .child(tool(
+                        cx,
+                        "drive-edit",
+                        "settings-2",
+                        "Réglages S3",
+                        Act::Cloud(A::Edit),
+                    ))
+                    .child(div().w(px(1.)).h(px(21.)).bg(rgb(LINE)).mx(px(5.)))
+                    .child(vpn),
             )
-            .when(!self.online(), |d| {
+            .when(!online, |d| {
                 d.child(text("Connecte le VPN pour parcourir ce bucket.", 14., DEEP))
             })
-            .when(!drive.status.is_empty(), |d| {
+            .when(!drive.status.is_empty() && !listing, |d| {
                 d.child(
                     row()
                         .gap(px(8.))
@@ -520,6 +580,64 @@ impl Desk {
                         }),
                 )
             });
+        if listing {
+            let initial = drive.objects.is_empty();
+            let label = row()
+                .justify_center()
+                .h(px(24.))
+                .gap(px(4.))
+                .child(text("Chargement", 16., INK).font_weight(FontWeight::SEMIBOLD))
+                .children((0usize..3).map(|i| {
+                    div()
+                        .size(px(4.))
+                        .rounded_full()
+                        .bg(rgb(VIOLET))
+                        .with_animation(
+                            ("loading-dot", i),
+                            Animation::new(Duration::from_millis(1150)).repeat(),
+                            move |d, t| {
+                                let wave = ((t - i as f32 * 0.13) * std::f32::consts::TAU)
+                                    .sin()
+                                    .max(0.);
+                                d.relative()
+                                    .top(px(4. - wave * 5.))
+                                    .opacity(0.42 + 0.58 * wave)
+                            },
+                        )
+                }));
+            let cancel = button(cx, "cancel-list", Act::Cloud(A::Cancel))
+                .debug_selector(|| "cancel-list".into())
+                .rounded_full()
+                .px(px(18.))
+                .h(px(34.))
+                .bg(rgb(WHITE))
+                .border_1()
+                .border_color(rgb(LINE))
+                .hover(|s| s.bg(rgb(PALE)))
+                .child(text("Annuler", 13., DEEP).font_weight(FontWeight::SEMIBOLD));
+            if initial {
+                return view.child(
+                    col()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .debug_selector(|| "bucket-loading".into())
+                        .pb(px(36.))
+                        .child(moka::view(&self.cat, 0.68))
+                        .child(label.mt(px(6.)))
+                        .child(cancel.mt(px(18.))),
+                );
+            }
+            // Keep the current files usable when fetching another page.
+            view = view.child(
+                row()
+                    .justify_center()
+                    .gap(px(12.))
+                    .child(moka::view(&self.cat, 0.25))
+                    .child(label)
+                    .child(cancel),
+            );
+        }
         if let Some(key) = &drive.confirm {
             view = view.child(confirm(
                 cx,
@@ -534,23 +652,47 @@ impl Desk {
                 "Supprimer",
             ));
         }
-        let filter = drive.prefix.read(cx).value().trim().to_lowercase();
-        let mut n = 0;
-        let mut total = 0;
         let mut rows = col()
             .id("cloud-files")
             .overflow_y_scroll()
             .track_scroll(&drive.scroll)
             .flex_1()
             .min_h_0();
-        for (i, obj) in drive.objects.iter().enumerate() {
+        let size = window.viewport_size();
+        let width = f32::from(size.width) - 66.;
+        let columns = ((width + 14.) / 279.).floor().clamp(2., 6.) as usize;
+        let height = ((width + 14.) / columns as f32 - 14.) * 0.57;
+        let scroll = -f32::from(drive.scroll.offset().y);
+        drive.cinema.begin_frame();
+        for (index, clips) in videos.chunks(columns).enumerate() {
+            let y = (height + 14.) * index as f32 - scroll;
+            let nearby = y >= -2. * height - 34. && y <= f32::from(size.height) + height;
+            let mut strip = row().h(px(height)).mb(px(14.)).gap(px(14.)).flex_none();
+            for (i, clip) in clips {
+                if nearby && online && !cfg.offline_art {
+                    drive.cinema.want(clip)
+                }
+                strip = strip.child(banner(cx, *i, clip, drive, nearby));
+            }
+            for _ in clips.len()..columns {
+                strip = strip.child(div().flex_1())
+            }
+            rows = rows.child(strip);
+        }
+        if !docs.is_empty() {
+            rows = rows.child(
+                row()
+                    .gap(px(9.))
+                    .flex_none()
+                    .h(px(42.))
+                    .child(text("Autres documents", 16., INK).font_weight(FontWeight::SEMIBOLD))
+                    .child(text(docs.len().to_string(), 13., SUB)),
+            );
+        }
+        for i in docs {
+            let obj = &drive.objects[i];
             let sealed = obj.key.ends_with(".rottent-aes");
             let display = obj.name.as_ref().unwrap_or(&obj.key);
-            if !filter.is_empty() && !display.to_lowercase().contains(&filter) {
-                continue;
-            }
-            n += 1;
-            total += obj.size;
             let (folder, name) = display.rsplit_once('/').unwrap_or(("", display));
             let locked = sealed && obj.name.is_none();
             let tooltip = display.clone();
@@ -625,41 +767,189 @@ impl Desk {
                 false,
             )));
         }
-        view.child(
-            col()
-                .flex_1()
-                .min_h_0()
-                .bg(rgb(WHITE))
-                .border_1()
-                .border_color(rgb(LINE))
+        if count == 0 && !busy && online {
+            let (title, hint) = if !drive.loaded {
+                (
+                    "La liste est indisponible",
+                    "Actualise la bibliothèque pour réessayer.",
+                )
+            } else if !filter.is_empty() {
+                (
+                    "Aucun fichier correspondant",
+                    "Essaie un autre titre ou efface le filtre.",
+                )
+            } else if !drive.filter.is_empty() {
+                (
+                    "Aucun fichier ici",
+                    "Ouvre tout le bucket pour voir les autres fichiers.",
+                )
+            } else {
+                (
+                    "Ton bucket est vide",
+                    "Choisis S3 en ajoutant un torrent pour le retrouver ici.",
+                )
+            };
+            rows = rows.child(
+                col()
+                    .flex_1()
+                    .justify_center()
+                    .items_center()
+                    .gap(px(7.))
+                    .pb(px(28.))
+                    .child(moka::view(&self.cat, 0.57))
+                    .child(text(title, 22., INK).font_weight(FontWeight::BOLD))
+                    .child(text(hint, 14., SUB)),
+            );
+        }
+        view.child(rows)
+    }
+}
+
+fn banner(
+    cx: &Context<Desk>,
+    i: usize,
+    clip: &cinema::Clip,
+    drive: &cloud::Drive,
+    nearby: bool,
+) -> Stateful<Div> {
+    let obj = &drive.objects[i];
+    let path = obj.name.as_ref().unwrap_or(&obj.key).clone();
+    let title = drive.cinema.title(clip);
+    let mut details = Vec::new();
+    if let Some(ep) = &clip.episode {
+        details.push(ep.clone())
+    } else if let Some(year) = drive.cinema.year(clip) {
+        details.push(year.to_string())
+    }
+    details.push(clip.format.clone());
+    details.push(bytes(obj.size));
+    let backdrops = [0x4e3fa2, 0x236779, 0x8c4969, 0x425896, 0x976045, 0x265f56];
+    let tone = backdrops[i % backdrops.len()];
+    let action = |id: &'static str, art: &'static str, tip: &'static str, act: A| {
+        button(cx, (id, i), Act::Cloud(act))
+            .opacity(0.)
+            .group_hover("film", |s| s.opacity(1.))
+            .size(px(30.))
+            .rounded_full()
+            .bg(rgba(0x0d0b1aa8))
+            .hover(|s| s.bg(rgb(if art == "bin" { RED } else { VIOLET })))
+            .child(icon(art, 16., WHITE))
+            .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
+    };
+    col()
+        .id(("play-s3", i))
+        .group("film")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .relative()
+        .rounded(px(15.))
+        .overflow_hidden()
+        .cursor_pointer()
+        .bg(linear_gradient(
+            140.,
+            linear_color_stop(rgb(tone), 0.),
+            linear_color_stop(rgb(0x17142f), 1.),
+        ))
+        .map(|card| match drive.cinema.image(clip).filter(|_| nearby) {
+            Some(image) => card.child(
+                img(image)
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .rounded(px(15.))
+                    .object_fit(ObjectFit::Cover),
+            ),
+            None => card
+                .child(
+                    div()
+                        .absolute()
+                        .size(px(200.))
+                        .top(px(-95.))
+                        .right(px(-35.))
+                        .rounded_full()
+                        .bg(rgba(0xffffff0d))
+                        .border_1()
+                        .border_color(rgba(0xffffff24)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .size(px(160.))
+                        .top(px(-67.))
+                        .right(px(-19.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgba(0xffffff29)),
+                ),
+        })
+        .child(
+            div()
+                .absolute()
+                .inset_0()
                 .rounded(px(15.))
-                .overflow_hidden()
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(rgba(0x09071600), 0.25),
+                    linear_color_stop(rgba(0x090716f5), 1.),
+                )),
+        )
+        .child(
+            row()
+                .absolute()
+                .left(px(12.))
+                .right(px(12.))
+                .top(px(11.))
+                .gap(px(6.))
+                .when_some(clip.quality.clone(), |r, q| {
+                    r.child(
+                        text(q, 11., WHITE)
+                            .font_weight(FontWeight::BOLD)
+                            .bg(rgba(0x111020a6))
+                            .rounded(px(6.))
+                            .px(px(7.))
+                            .py(px(3.)),
+                    )
+                })
+                .child(div().flex_1())
+                .child(action(
+                    "get",
+                    "download",
+                    "Télécharger dans « Terminés »",
+                    A::Get(i),
+                ))
+                .child(action("delete", "bin", "Supprimer du bucket", A::Delete(i))),
+        )
+        .child(
+            row()
+                .absolute()
+                .left(px(15.))
+                .right(px(15.))
+                .bottom(px(14.))
+                .gap(px(10.))
                 .child(
                     row()
-                        .h(px(42.))
+                        .justify_center()
+                        .size(px(37.))
+                        .rounded_full()
                         .flex_none()
-                        .px(px(16.))
-                        .gap(px(10.))
-                        .bg(rgb(SIDE))
-                        .child(
-                            text(
-                                format!(
-                                    "{n} objet{} affiché{}",
-                                    if n > 1 { "s" } else { "" },
-                                    if n > 1 { "s" } else { "" }
-                                ),
-                                13.,
-                                SUB,
-                            )
-                            .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(div().flex_1())
-                        .child(text(bytes(total), 13., DEEP).font_weight(FontWeight::SEMIBOLD)),
+                        .bg(rgba(0xffffff33))
+                        .group_hover("film", |s| s.bg(rgb(VIOLET)))
+                        .child(icon("play", 25., WHITE)),
                 )
-                .when(n == 0 && drive.loaded && !busy, |d| {
-                    d.child(text("Aucun objet pour ce chemin.", 14., SUB).p(px(20.)))
-                })
-                .child(rows),
+                .child(
+                    col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(3.))
+                        .child(
+                            text(title, 17., WHITE)
+                                .font_weight(FontWeight::BOLD)
+                                .truncate(),
+                        )
+                        .child(text(details.join("  ·  "), 12., 0xe9e6f4).truncate()),
+                ),
         )
-    }
+        .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+        .on_click(cx.listener(move |desk, _, w, cx| desk.act(Act::Cloud(A::Play(i)), w, cx)))
 }

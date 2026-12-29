@@ -187,18 +187,33 @@ impl Desk {
         self.panel = None;
         if self.catalog.sources.is_empty() {
             self.focus.focus(window);
+        } else if self.catalog.query.read(cx).value().trim().is_empty() {
+            self.show_latest(window, cx);
         } else {
             self.catalog.query.update(cx, |s, cx| s.focus(window, cx));
         }
         Ok(())
     }
 
+    pub fn show_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.catalog.query.update(cx, |s, cx| {
+            s.set_value("", window, cx);
+            s.focus(window, cx);
+        });
+        if let Err(e) = self.lookup(cx) {
+            self.message = Some(e.to_string());
+        }
+    }
+
     pub fn lookup(&mut self, cx: &App) -> Result<()> {
         let c = &mut self.catalog;
-        if !c.visible || self.panel.is_some() || !c.jobs.is_empty() || c.sources.is_empty() {
+        if !c.visible || self.panel.is_some() || c.adding.is_some() || c.sources.is_empty() {
             return Ok(());
         }
         let query = c.query.read(cx).value().trim().to_owned();
+        if !c.jobs.is_empty() && c.submitted.as_ref() == Some(&query) {
+            return Ok(());
+        }
         ensure!(query.len() <= 512, "Recherche trop longue.");
         c.reset(c.selected);
         c.submitted = Some(query.clone());
@@ -343,8 +358,12 @@ mod tests {
                         thread::sleep(Duration::from_millis(5));
                     }
                 };
+                assert_eq!(d.catalog.submitted.as_deref(), Some(""));
+                let previous = next_request("/torznab/api?t=search&limit=100&apikey=secret", false);
+                d.catalog.query.update(cx, |s, cx| s.set_value("demo", window, cx));
                 d.lookup(cx).unwrap();
-                let request = next_request("/torznab/api?t=search&limit=100&apikey=secret", false);
+                send(previous,b"invalid");
+                let request = next_request("/torznab/api?t=search&limit=100&q=demo&apikey=secret", false);
                 send(request,b"<rss><channel><item><title>demo</title><link>/demo.torrent</link><coverurl>/art.jpg</coverurl></item></channel></rss>");
                 wait(&mut d,cx);
                 assert_eq!(d.catalog.hits.len(),1);
@@ -382,6 +401,11 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/api", server.local_addr().unwrap());
         let index = thread::spawn(move || {
+            let (mut first, _) = server.accept().unwrap();
+            let line = BufReader::new(&first).lines().next().unwrap().unwrap();
+            assert!(line.contains("t=search") && !line.contains("&q="));
+            let _ = write!(first, "HTTP/1.0 200 OK\r\n\r\n<rss><channel/></rss>");
+            drop(first);
             let (mut client, _) = server.accept().unwrap();
             let line = BufReader::new(&client).lines().next().unwrap().unwrap();
             assert!(line.contains("&q=demo&apikey=test-key"));
@@ -428,6 +452,7 @@ mod tests {
             key.update(cx, |f, cx| f.set_value("test-key", window, cx));
         });
         click(cx, "save-source");
+        assert!(cx.debug_bounds("catalog-loading").is_some());
         cx.update(|window, cx| {
             let d = desk.read(cx);
             assert!(d.panel.is_none() && d.catalog.sources.len() == 1);
@@ -474,6 +499,11 @@ mod tests {
             assert_eq!(d.library.items[0].name, "Test 15");
         });
         click(cx, "explore");
+        cx.update(|_, cx| {
+            let catalog = &desk.read(cx).catalog;
+            assert_eq!(catalog.submitted.as_deref(), Some(""));
+            assert!(catalog.query.read(cx).value().is_empty());
+        });
         click(cx, "settings-2");
         cx.update(|window, cx| {
             let editor = desk.read(cx).catalog.editor.as_ref().unwrap();

@@ -75,7 +75,7 @@ func (q Task) mirrorFile(root *os.Root, f entry, src io.Reader, upload func(io.R
 		return upload(src)
 	}
 	if err := root.MkdirAll(filepath.Dir(f.local), 0700); err != nil {
-		return errDisk
+		return diskError(err)
 	}
 	if st, err := root.Lstat(f.local); err == nil {
 		if !st.Mode().IsRegular() || st.Size() != f.size {
@@ -95,20 +95,23 @@ func (q Task) mirrorFile(root *os.Root, f entry, src io.Reader, upload func(io.R
 	_ = root.Remove(tmp)
 	out, e := root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
-		return errDisk
+		return diskError(e)
 	}
 	defer root.Remove(tmp)
-	err := upload(io.TeeReader(src, out))
+	local := &diskWriter{Writer: out}
+	err := upload(io.TeeReader(src, local))
 	closeErr := out.Close()
+	if failure := local.failure.Load(); failure != nil {
+		return *failure
+	}
+	if closeErr != nil {
+		return diskError(closeErr)
+	}
 	if err != nil {
-		var pe *os.PathError
-		if errors.As(err, &pe) {
-			return errDisk
-		}
 		return err
 	}
-	if closeErr != nil || root.Rename(tmp, f.local) != nil {
-		return errDisk
+	if err := root.Rename(tmp, f.local); err != nil {
+		return diskError(err)
 	}
 	return nil
 }

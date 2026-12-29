@@ -1,11 +1,14 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod catalog;
+mod cinema;
 mod cloud;
 mod countries;
 mod engine;
+mod limits;
 mod model;
 mod moka;
+mod player;
 #[path = "../worker/src/protocol.rs"]
 mod protocol;
 #[cfg(test)]
@@ -14,6 +17,7 @@ mod rates;
 mod reconnect;
 mod search;
 mod ui;
+mod update;
 mod vpn;
 
 use engine::Engine;
@@ -24,7 +28,7 @@ use gpui_component::{
 };
 use model::{Credentials, Item, Library, Store};
 use moka::{Moka, Mood};
-use protocol::{Command, Event};
+use protocol::{Command, Event, Failure};
 use reconnect::Reconnect;
 use rust_embed::RustEmbed;
 use std::{
@@ -62,12 +66,16 @@ impl AssetSource for Art {
 enum Filter {
     All,
     Running,
+    Queued,
     Paused,
     Done,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
+    Removal,
+    Transfers,
+    Updates,
     Storage,
     Indexer(Option<usize>),
     Destination,
@@ -77,6 +85,13 @@ enum Panel {
 
 #[derive(Clone, Copy)]
 enum Act {
+    ApplyLimits,
+    PeerUpload,
+    Video(player::Control),
+    PlayLocal(usize, usize),
+    AutoUpdate,
+    CheckUpdate,
+    RevealUpdate,
     Place(cloud::Placement),
     Cloud(cloud::Action),
     Show(Panel),
@@ -92,6 +107,7 @@ enum Act {
     SaveSource,
     DeleteSource,
     Lookup,
+    CancelLookup,
     AddHit(usize),
     SetGrid(bool),
     Filter(Filter),
@@ -106,6 +122,9 @@ enum Act {
     Expand(usize),
     Sort(usize, model::Order),
     Remove(usize),
+    RemoveLocal,
+    RemoveRemote,
+    ConfirmRemoval,
     Open(Option<usize>),
     Dismiss,
 }
@@ -125,12 +144,16 @@ struct Desk {
     profile: Option<Arc<Profile>>,
     engine: Option<Engine>,
     connector: Box<Connector>,
+    updates: update::Updates,
+    transfer_form: Option<limits::Form>,
     reconnect: Option<Reconnect>,
     cat: Entity<Moka>,
+    activity: ui::Activity,
     library_scroll: ScrollHandle,
     scroll_gesture: Option<(Point<Pixels>, Instant, ScrollHandle)>,
     filter: Filter,
     panel: Option<Panel>,
+    removal: Option<cloud::removal::Removal>,
     pending_destination: Option<PathBuf>,
     catalog: catalog::Catalog,
     drive: cloud::Drive,
@@ -160,7 +183,7 @@ impl Desk {
         let focus = cx.focus_handle();
         focus.focus(window);
         let cat = cx.new(|cx| Moka::new(window, cx));
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer…"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer par nom…"));
         let link = cx.new(|cx| InputState::new(window, cx).placeholder("magnet:?xt=urn:btih:…"));
         cx.subscribe(&query, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
@@ -170,7 +193,10 @@ impl Desk {
             }
         })
         .detach();
-        let mut message = folder.organize(&mut library).err().map(|e| e.to_string());
+        let mut message = folder
+            .organize(&mut library)
+            .err()
+            .map(|e| Failure::message(&e));
         let profile = match folder.load_profile(&mut library) {
             Ok(p) => p.map(Arc::new),
             Err(_) => {
@@ -180,11 +206,16 @@ impl Desk {
             }
         };
         cx.spawn(async move |this, cx| {
+            let mut delay = 150;
             loop {
-                Timer::after(Duration::from_millis(150)).await;
-                if this.update(cx, |desk, cx| desk.poll(cx)).is_err() {
+                Timer::after(Duration::from_millis(delay)).await;
+                let Ok(playing) = this.update(cx, |desk, cx| {
+                    desk.poll(cx);
+                    desk.drive.player.is_some()
+                }) else {
                     break;
-                }
+                };
+                delay = if playing { 16 } else { 150 };
             }
         })
         .detach();
@@ -204,12 +235,16 @@ impl Desk {
             profile,
             engine: None,
             connector: Box::new(connect),
+            updates: update::Updates::default(),
+            transfer_form: None,
             reconnect: None,
             cat,
+            activity: ui::Activity::default(),
             library_scroll: ScrollHandle::new(),
             scroll_gesture: None,
             filter: Filter::All,
             panel: None,
+            removal: None,
             pending_destination: None,
             search: false,
             query,
@@ -349,15 +384,45 @@ impl Desk {
     }
 
     fn save(&mut self) {
-        if self.folder.save(&self.library).is_err() {
-            self.message = Some("Impossible d’enregistrer la file d’attente sur le disque.".into());
+        if let Err(e) = self.folder.save(&self.library) {
+            if Failure::from_error(&e) == Failure::DiskFull {
+                self.message = Some(
+                    "Disque plein. Libère de l’espace pour enregistrer la file d’attente.".into(),
+                );
+            } else if self.message.is_none() {
+                self.message =
+                    Some("Impossible d’enregistrer la file d’attente sur le disque.".into());
+            }
         }
         self.last_save = Instant::now();
     }
 
-    fn refresh(&self, reaction: Option<Mood>, cx: &mut Context<Self>) {
+    fn refresh(&mut self, reaction: Option<Mood>, cx: &mut Context<Self>) {
+        for item in &mut self.library.items {
+            if item.videos.is_none()
+                && let Some(dir) = self.folder.video_dir(item)
+            {
+                let id = item.id.clone();
+                item.videos = Some(Vec::new());
+                let scan = cx.background_spawn(async move { Store::videos(dir) });
+                cx.spawn(async move |this, cx| {
+                    let files = scan.await;
+                    let _ = this.update(cx, |desk, cx| {
+                        if let Some(item) = desk.library.items.iter_mut().find(|item| item.id == id)
+                        {
+                            item.videos = Some(files);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
         let items = &self.library.items;
-        let mood = if self.session_pending_or_connected() && !self.online() {
+        self.activity.record(Instant::now(), items);
+        let mood = if self.drive.visible && self.drive.listing() {
+            Mood::Loading
+        } else if self.session_pending_or_connected() && !self.online() {
             Mood::Connecting
         } else if items.iter().any(Item::active) {
             if self.online() {
@@ -369,7 +434,6 @@ impl Desk {
             Mood::Nap
         };
         self.cat.update(cx, |cat, cx| {
-            cat.compact = !items.is_empty() || self.drive.visible;
             cat.mood = mood;
             if let Some(m) = reaction {
                 cat.react(m);
@@ -380,7 +444,9 @@ impl Desk {
     }
 
     fn clear_engine(&mut self) {
+        self.interrupt_removal();
         self.drive.disconnect();
+        self.updates.disconnect();
         self.catalog.posters.cancel();
         for job in &mut self.catalog.jobs {
             job.reply = None;
@@ -418,6 +484,23 @@ impl Desk {
 
     fn poll_at(&mut self, now: Instant, cx: &mut Context<Self>) {
         self.poll_catalog(cx);
+        if self.drive.player.as_mut().is_some_and(|p| p.poll(cx)) {
+            cx.notify()
+        }
+        if self.drive.visible
+            && self.drive.form.is_none()
+            && self.drive.player.is_none()
+            && let Some(engine) = self.engine.as_ref().filter(|e| e.ready)
+            && self.drive.cinema.poll(&engine.commands, cx)
+        {
+            cx.notify()
+        }
+
+        let pending = self.updates.busy();
+        self.schedule_update(now);
+        if !pending && self.updates.busy() {
+            cx.notify();
+        }
         let Some(engine) = self.engine.as_ref() else {
             // Only the UI poller starts retries. Cancelling leaves no timer task
             // behind that could reconnect a disconnected or replaced profile.
@@ -440,10 +523,40 @@ impl Desk {
             return;
         }
         let mut reaction = None;
+        let mut redraw = false;
         for event in events {
+            if let Some(p) = &mut self.drive.player
+                && matches!(&event,Event::Cloud{request,..} if p.request()==Some(*request))
+            {
+                let Event::Cloud { reply, .. } = event else {
+                    unreachable!()
+                };
+                if reply.finished {
+                    self.message = reply.error;
+                    p.clear_images(cx);
+                    self.drive.player = None;
+                    cx.notify();
+                } else {
+                    let opening = reply.video.is_none();
+                    if let Err(e) = p.event(reply) {
+                        p.clear_images(cx);
+                        self.drive.player = None;
+                        self.message = Some(e.to_string());
+                        cx.notify();
+                    } else if opening {
+                        cx.notify()
+                    }
+                }
+                continue;
+            }
+            redraw = true;
             match event {
+                Event::Cloud {
+                    request: update::REQUEST,
+                    reply,
+                } => self.update_event(reply),
                 Event::Cloud { request, reply } => {
-                    reaction = self.cloud_event(request, reply).or(reaction);
+                    reaction = self.removal_cloud_event(request, reply, cx).or(reaction);
                 }
                 Event::Fetched { request, response } => {
                     if let Some(reply) = self
@@ -453,6 +566,7 @@ impl Desk {
                         .chain(self.catalog.posters.jobs.iter().map(|(_, job)| job))
                         .find(|job| job.id == request)
                         .and_then(|job| job.reply.as_ref())
+                        .or_else(|| self.drive.cinema.reply(request))
                     {
                         let _ = reply.send(response);
                     }
@@ -465,40 +579,52 @@ impl Desk {
                     engine.ready = true;
                     self.refresh_drive();
                     self.reconnect = None;
-                    for i in 0..self.library.items.len() {
-                        if self.library.items[i].active() {
-                            self.start_item(i);
-                        }
+                    if self.library.limits.has_rates() {
+                        self.send_limits();
                     }
+                    self.pump_transfers();
                     reaction = Some(Mood::Joy);
                 }
-                Event::Progress(progress) => {
+                Event::Released { id } => self.released(&id, cx),
+                Event::Progress(mut progress) => {
+                    // A final manifest may arrive just after the pause click.
+                    if !progress.files.is_empty()
+                        && let Some(item) = self
+                            .library
+                            .items
+                            .iter_mut()
+                            .find(|i| i.id == progress.id && i.cloud.is_none())
+                    {
+                        item.files = std::mem::take(&mut progress.files);
+                        self.save();
+                    }
                     if let Some(i) = self
                         .library
                         .items
                         .iter()
-                        .position(|i| i.id == progress.id && i.cloud.is_none() && i.active())
+                        .position(|i| i.id == progress.id && i.card.running && i.active())
                     {
                         self.library.items[i].progress(progress);
                         if self.library.items[i].finished {
                             reaction = Some(Mood::Joy);
                             if let Err(e) = self.folder.finish(&mut self.library, i) {
-                                self.message = Some(e.to_string());
+                                self.message = Some(Failure::message(&e));
                             }
                             self.save();
                         }
                     }
                 }
-                Event::Failed { id } => {
+                Event::Failed { id, reason } => {
                     if let Some(item) = self
                         .library
                         .items
                         .iter_mut()
-                        .find(|i| i.id == id && i.active())
+                        .find(|i| i.id == id && i.card.running && i.active())
                     {
-                        item.idle();
-                        item.failed = true;
-                        item.paused = true;
+                        item.fail(reason);
+                        if reason == Failure::DiskFull {
+                            self.message = Some("Disque plein. Libère de l’espace sur le disque de destination, puis clique sur « Reprendre ».".into());
+                        }
                         reaction = Some(Mood::Alarm);
                         self.save();
                     }
@@ -519,31 +645,22 @@ impl Desk {
                 }
             }
         }
-        if self.last_save.elapsed() > Duration::from_secs(12) {
+        if !redraw {
+            return;
+        }
+        self.pump_transfers();
+        // S3 persists each durable checkpoint. Avoid rewriting large torrent
+        // metadata on idle S3 ticks while waiting for a peer or a slow PUT.
+        if self.last_save.elapsed() > Duration::from_secs(12)
+            && self
+                .library
+                .items
+                .iter()
+                .any(|i| i.active() && i.cloud.is_none())
+        {
             self.save();
         }
         self.refresh(reaction, cx);
-    }
-
-    fn start_item(&mut self, index: usize) {
-        if self.library.items[index].cloud.is_some() {
-            self.pump_cloud();
-            return;
-        }
-        let Some(engine) = self.engine.as_ref().filter(|e| e.ready) else {
-            return;
-        };
-        match self.folder.start(&mut self.library, index) {
-            Ok(command) => {
-                let _ = engine.commands.send(command);
-            }
-            Err(e) => {
-                self.library.items[index].paused = true;
-                self.library.items[index].failed = true;
-                self.message = Some(e.to_string());
-                self.save();
-            }
-        }
     }
 
     fn insert(&mut self, item: Item) -> anyhow::Result<()> {
@@ -582,8 +699,8 @@ impl Desk {
         for mut item in std::mem::take(&mut self.awaiting) {
             item.cloud = self.drive.target(mode);
             self.library.items.insert(0, item);
-            self.start_item(0);
         }
+        self.pump_transfers();
         self.drive.hide();
         self.catalog.visible = false;
         self.catalog.editor = None;
@@ -596,6 +713,9 @@ impl Desk {
     }
 
     fn files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.removal.is_some() {
+            return;
+        }
         self.message = None;
         for path in paths {
             let result = if path
@@ -651,6 +771,39 @@ impl Desk {
 
     fn act(&mut self, action: Act, window: &mut Window, cx: &mut Context<Self>) {
         self.scroll_gesture = None;
+        if let Some(r) = &self.removal
+            && (r.status().is_some()
+                || !matches!(
+                    action,
+                    Act::RemoveLocal
+                        | Act::RemoveRemote
+                        | Act::ConfirmRemoval
+                        | Act::Close
+                        | Act::Dismiss
+                ))
+        {
+            return;
+        }
+        if let Some(player) = &mut self.drive.player {
+            if let Act::Video(cmd) = action {
+                if matches!(cmd, player::Control::Fullscreen) {
+                    window.toggle_fullscreen()
+                } else {
+                    player.act(cmd)
+                }
+                cx.notify();
+            }
+            if matches!(action, Act::Close) {
+                if player.initial_fullscreen != window.is_fullscreen() {
+                    window.toggle_fullscreen()
+                }
+                player.clear_images(cx);
+                self.drive.player = None;
+                self.focus.focus(window);
+                cx.notify();
+            }
+            return;
+        }
         self.message = None;
         let mut reaction = None;
         if self.panel == Some(Panel::Storage)
@@ -659,6 +812,51 @@ impl Desk {
             return;
         }
         match action {
+            Act::Video(_) => (),
+            Act::PlayLocal(i, video) => {
+                let Some(item) = self.library.items.get(i) else {
+                    return;
+                };
+                match self
+                    .folder
+                    .video_path(item, video)
+                    .and_then(|path| player::Player::local(&path, window.is_fullscreen()))
+                {
+                    Ok(player) => {
+                        self.focus.focus(window);
+                        self.drive.player = Some(player);
+                    }
+                    Err(e) => self.message = Some(e.to_string()),
+                }
+            }
+            Act::ApplyLimits => match self.apply_limits(cx) {
+                Ok(()) => {
+                    self.transfer_form = None;
+                    self.panel = None;
+                    self.focus.focus(window);
+                }
+                Err(e) => self.message = Some(Failure::message(&e)),
+            },
+            Act::PeerUpload => {
+                if let Some(form) = &mut self.transfer_form {
+                    form.no_upload = !form.no_upload;
+                }
+            }
+            Act::AutoUpdate => {
+                self.library.updates.automatic = !self.library.updates.automatic;
+                self.save();
+                self.schedule_update(Instant::now());
+            }
+            Act::CheckUpdate => self.check_update(Instant::now()),
+            Act::RevealUpdate => {
+                if let Some((_, path)) = self.update_archive().filter(|(_, p)| p.is_file()) {
+                    cx.reveal_path(path);
+                } else {
+                    self.library.updates.archive = None;
+                    self.save();
+                    self.updates.status = "Archive déplacée. Relance la vérification.".into();
+                }
+            }
             Act::Place(mode) => {
                 self.place(mode);
                 self.focus.focus(window);
@@ -666,7 +864,7 @@ impl Desk {
             }
             Act::Cloud(action) => {
                 if let Err(err) = self.cloud_action(action, window, cx) {
-                    self.message = Some(err.to_string());
+                    self.message = Some(Failure::message(&err));
                 }
             }
             Act::Explore => {
@@ -674,7 +872,7 @@ impl Desk {
                 self.catalog.visible = !self.catalog.visible;
                 self.transition += 1;
                 if self.catalog.visible && !self.catalog.sources.is_empty() {
-                    self.catalog.query.update(cx, |s, cx| s.focus(window, cx));
+                    self.show_latest(window, cx);
                 } else {
                     self.catalog.cancel();
                     self.focus.focus(window);
@@ -682,6 +880,14 @@ impl Desk {
             }
             Act::SelectSource(source) => {
                 self.catalog.reset(source);
+                if self.catalog.query.read(cx).value().trim().is_empty() {
+                    self.show_latest(window, cx);
+                } else {
+                    self.catalog.query.update(cx, |s, cx| s.focus(window, cx));
+                }
+            }
+            Act::CancelLookup => {
+                self.catalog.reset(self.catalog.selected);
                 self.catalog.query.update(cx, |s, cx| s.focus(window, cx));
             }
             Act::SetKind(kind) => {
@@ -722,6 +928,9 @@ impl Desk {
                 self.catalog.editor = None;
                 if self.catalog.adding.is_some() {
                     self.catalog.cancel();
+                }
+                if panel == Panel::Transfers {
+                    self.transfer_form = Some(limits::Form::new(self.library.limits, window, cx));
                 }
                 if panel == Panel::Vpn && self.panel != Some(panel) {
                     self.show_login(window, cx);
@@ -774,7 +983,7 @@ impl Desk {
                     return;
                 };
                 if let Err(e) = self.folder.set_destination(&mut self.library, root) {
-                    self.message = Some(e.to_string());
+                    self.message = Some(Failure::message(&e));
                 } else {
                     self.pending_destination = None;
                     self.panel = None;
@@ -817,6 +1026,8 @@ impl Desk {
                 }
             }
             Act::Close => {
+                self.removal = None;
+                self.transfer_form = None;
                 self.awaiting.clear();
                 self.pending_destination = None;
                 self.catalog.editor = None;
@@ -914,28 +1125,38 @@ impl Desk {
                 let Some(item) = self.library.items.get_mut(i) else {
                     return;
                 };
+                let running = item.card.running;
                 item.paused = !item.paused;
-                item.failed = false;
+                item.failure = None;
                 item.idle();
                 if item.paused {
                     let id = item.id.clone();
                     let cloud = item.cloud.is_some();
-                    self.stop_transfer(id, cloud);
+                    if cloud || running {
+                        self.stop_transfer(id, cloud);
+                    }
                     reaction = Some(Mood::Nap);
                 } else {
-                    self.start_item(i);
                     reaction = Some(Mood::Watching);
                 }
+                self.pump_transfers();
                 self.save();
             }
             Act::Remove(i) => {
-                if i >= self.library.items.len() {
-                    return;
-                }
-                let item = self.library.items.remove(i);
-                self.stop_transfer(item.id, item.cloud.is_some());
-                self.save();
+                self.choose_removal(i);
+                self.focus.focus(window);
             }
+            Act::RemoveLocal => {
+                if let Some(r) = &mut self.removal {
+                    r.local = !r.local;
+                }
+            }
+            Act::RemoveRemote => {
+                if let Some(r) = &mut self.removal {
+                    r.remote = !r.remote;
+                }
+            }
+            Act::ConfirmRemoval => self.confirm_removal(cx),
             Act::Open(index) => {
                 match self
                     .folder
@@ -1002,6 +1223,12 @@ fn set_dock_icon() {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Set VLC's module directory before starting GPUI or any worker threads.
+    if let Ok(root) = player::runtime() {
+        unsafe {
+            std::env::set_var("VLC_PLUGIN_PATH", root.join("plugins"));
+        }
+    }
     let home = std::env::home_dir().expect("Dossier personnel introuvable");
     let (store, mut library) = Store::open(&home)?;
     // Offline upgrades use the same exclusive lock and journal as normal startup.
@@ -1054,8 +1281,8 @@ fn main() -> anyhow::Result<()> {
                 items: vec![
                     MenuItem::action("Ajouter un torrent…", NewLink),
                     MenuItem::action("Ouvrir un fichier…", Import),
-                    MenuItem::action("Rechercher des torrents", Explore),
-                    MenuItem::action("Filtrer la bibliothèque", Find),
+                    MenuItem::action("Trouver des torrents", Explore),
+                    MenuItem::action("Filtrer les transferts", Find),
                 ],
             },
             #[cfg(target_os = "macos")]
@@ -1101,10 +1328,68 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Act, Command, Credentials, Desk, Engine, Event, Item, Panel, Profile, Root, Store,
+        Act, Command, Credentials, Desk, Engine, Event, Failure, Item, Panel, Profile, Root, Store,
     };
     use gpui::{Modifiers, TestAppContext, VisualTestContext, prelude::*};
     use std::sync::mpsc;
+
+    #[gpui::test]
+    fn disk_full_message_survives_dismissal_until_resume(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut library) = Store::open(home.path()).unwrap();
+        let item = Item::from_magnet(&format!("magnet:?xt=urn:btih:{:040x}", 1)).unwrap();
+        let id = item.id.clone();
+        library.items.push(item);
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut d = Desk::new(store, library, window, cx);
+                let (commands, rx) = mpsc::channel();
+                let (tx, events) = mpsc::channel();
+                d.engine = Some(Engine {
+                    commands,
+                    events,
+                    ready: true,
+                });
+                d.pump_transfers();
+                assert!(matches!(rx.try_recv(), Ok(Command::Start { .. })));
+                let failure = serde_json::json!({"event":"failed","id":id,"reason":"disk_full"});
+                tx.send(serde_json::from_value(failure).unwrap()).unwrap();
+                d.poll(cx);
+                assert!(d.message.as_deref().unwrap().contains("Disque plein"));
+                d.act(Act::Dismiss, window, cx);
+                let item = &d.library.items[0];
+                assert!(item.paused && d.message.is_none());
+                assert_eq!(item.failure, Some(Failure::DiskFull));
+                let saved: Item =
+                    serde_json::from_value(serde_json::to_value(item).unwrap()).unwrap();
+                assert_eq!(saved.failure, Some(Failure::DiskFull));
+                d.act(Act::Toggle(0), window, cx);
+                assert!(d.library.items[0].active() && d.library.items[0].failure.is_none());
+                assert!(matches!(rx.try_recv(), Ok(Command::Start { .. })));
+                d
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn disk_full_classification_preserves_other_errors() {
+        use std::io::{Error, ErrorKind};
+        let err = anyhow::Error::from(Error::from(ErrorKind::StorageFull)).context("save failed");
+        assert_eq!(Failure::from_error(&err), Failure::DiskFull);
+        let other = anyhow::Error::from(Error::from(ErrorKind::PermissionDenied));
+        assert_eq!(Failure::from_error(&other), Failure::Other);
+        let old = serde_json::json!({"event":"failed","id":"legacy"});
+        assert!(matches!(
+            serde_json::from_value(old),
+            Ok(Event::Failed {
+                reason: Failure::Other,
+                ..
+            })
+        ));
+    }
 
     #[gpui::test]
     fn relaunch_waits_for_vpn_and_only_resumes_still_active_items(cx: &mut TestAppContext) {
@@ -1211,6 +1496,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn transfer_controls_fit_compact_window(cx: &mut TestAppContext) {
+        use gpui::{px, size};
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut library) = Store::open(home.path()).unwrap();
+        let mut item = Item::from_magnet(&format!("magnet:?xt=urn:btih:{:040x}", 1)).unwrap();
+        item.finished = true;
+        item.videos = Some(vec![
+            "Saison 1/Épisode 1.mkv".into(),
+            "Saison 1/Épisode 2.mp4".into(),
+        ]);
+        library.items.push(item);
+        cx.update(gpui_component::init);
+        let mut handle = None;
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Desk::new(store, library, w, cx));
+            handle = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let desk = handle.unwrap();
+        cx.simulate_resize(size(px(850.), px(615.)));
+        cx.run_until_parked();
+        let click = |cx: &mut VisualTestContext, id| {
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_move(center, None, Modifiers::default());
+            cx.simulate_click(center, Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx, "local-video-0");
+        assert!(cx.debug_bounds("file-0-1").is_some());
+        click(cx, "local-video-0");
+        cx.update(|_, cx| assert!(!desk.read(cx).library.items[0].card.expanded));
+        click(cx, "transfer-limits");
+        cx.update(|w, cx| {
+            let form = desk.read(cx).transfer_form.as_ref().unwrap();
+            let (total, s3) = (form.concurrent.clone(), form.s3_concurrent.clone());
+            total.update(cx, |s, cx| s.set_value("8", w, cx));
+            s3.update(cx, |s, cx| s.set_value("10", w, cx));
+        });
+        click(cx, "toggle-upload");
+        click(cx, "apply-limits");
+        cx.update(|_, cx| assert!(desk.read(cx).message.is_some()));
+        let panel = cx.debug_bounds("transfer-panel").unwrap();
+        assert!(panel.size.height < px(615.) && panel.size.width < px(850.));
+        for id in ["apply-limits", "toggle-upload", "transfer-error"] {
+            let control = cx.debug_bounds(id).unwrap();
+            assert!(panel.contains(&control.origin) && panel.contains(&control.bottom_right()));
+        }
+    }
+
+    #[gpui::test]
     fn click_controls(cx: &mut TestAppContext) {
         let home = tempfile::tempdir().unwrap();
         let (store, library) = Store::open(home.path()).unwrap();
@@ -1258,11 +1593,12 @@ mod tests {
             assert_eq!(desk.read(cx).library.items.len(), 1);
             assert!(!desk.read(cx).online());
         });
+        let (commands, _receiver) = std::sync::mpsc::channel();
         cx.update(|_, cx| {
             desk.update(cx, |d, cx| {
                 d.engine = Some(crate::Engine {
                     ready: true,
-                    commands: std::sync::mpsc::channel().0,
+                    commands,
                     events: std::sync::mpsc::channel().1,
                 });
                 let i = &mut d.library.items[0];
@@ -1292,6 +1628,19 @@ mod tests {
             })
         });
         cx.run_until_parked();
+        click(cx, "En pause");
+        assert!(cx.debug_bounds("moka").is_some());
+        click(cx, "empty-action");
+        cx.update(|_, cx| assert!(desk.read(cx).filter == crate::Filter::All));
+        click(cx, "filter");
+        cx.update(|w, cx| {
+            let query = desk.read(cx).query.clone();
+            query.update(cx, |s, cx| s.set_value("introuvable", w, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("moka").is_some());
+        click(cx, "empty-action");
+        cx.update(|_, cx| assert!(!desk.read(cx).search));
         click(cx, "peers");
         cx.update(|_, cx| assert!(desk.read(cx).library.items[0].card.expanded));
         click(cx, "sort-Opérateur");
@@ -1311,6 +1660,8 @@ mod tests {
         click(cx, "play");
         cx.update(|_, cx| assert!(!desk.read(cx).library.items[0].paused));
         click(cx, "bin");
+        cx.update(|_, cx| assert!(desk.read(cx).panel == Some(Panel::Removal)));
+        click(cx, "confirm-remove");
         cx.update(|_, cx| assert!(desk.read(cx).library.items.is_empty()));
     }
     #[gpui::test]

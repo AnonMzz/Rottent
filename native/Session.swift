@@ -1,5 +1,6 @@
 // One ephemeral guest per connection. There is deliberately no network device.
-// Port 4100 carries the UI protocol, port 4101 only the pinned OpenVPN transport.
+// Port 4100 carries the UI protocol, 4101 the pinned OpenVPN transport and
+// 4102 only TLS for S3 upload and video sessions authorized by the desktop.
 import Darwin
 import Foundation
 import Virtualization
@@ -10,9 +11,13 @@ private func fail(_ reason: String) -> Never {
     exit(1)
 }
 
-private func readExact(_ fd: Int32, _ dst: UnsafeMutableRawPointer, _ count: Int) -> Bool {
+func readExact(_ fd: Int32, _ dst: UnsafeMutableRawPointer, _ count: Int, timeout: Int32? = nil) -> Bool {
     var offset = 0
     while offset < count {
+        if let timeout {
+            var wait = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard poll(&wait, 1, timeout) > 0 else { return false }
+        }
         let n = Darwin.read(fd, dst.advanced(by: offset), count - offset)
         if n < 0 && errno == EINTR { continue }
         if n <= 0 { return false }
@@ -21,7 +26,7 @@ private func readExact(_ fd: Int32, _ dst: UnsafeMutableRawPointer, _ count: Int
     return true
 }
 
-private func writeAll(_ fd: Int32, _ src: UnsafeRawPointer, _ count: Int) -> Bool {
+func writeAll(_ fd: Int32, _ src: UnsafeRawPointer, _ count: Int) -> Bool {
     var offset = 0
     while offset < count {
         let n = Darwin.write(fd, src.advanced(by: offset), count - offset)
@@ -32,9 +37,9 @@ private func writeAll(_ fd: Int32, _ src: UnsafeRawPointer, _ count: Int) -> Boo
     return true
 }
 
-private enum Flow { case stream, fromUDP, toUDP }
+enum Flow { case stream, fromUDP, toUDP }
 
-private func copyBytes(_ source: Int32, _ destination: Int32, _ mode: Flow = .stream) {
+func copyBytes(_ source: Int32, _ destination: Int32, _ mode: Flow = .stream) {
     let buffer = UnsafeMutableRawPointer.allocate(byteCount: 65536, alignment: 8)
     defer { buffer.deallocate() }
     while true {
@@ -82,6 +87,8 @@ private func startTransport(_ stream: Int32, address: String, port: UInt16, udp:
 }
 
 final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerDelegate {
+    private let uploads = UploadGate()
+    private var streams = [Int32: VZVirtioSocketConnection]()
     private let vm: VZVirtualMachine
     private var connections = [UInt32: VZVirtioSocketConnection]()
     private var listeners = [VZVirtioSocketListener]()
@@ -102,7 +109,12 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
         boot.commandLine = "console=hvc0 panic=-1 quiet loglevel=3"
         config.bootLoader = boot
         config.cpuCount = 2
-        config.memorySize = 512 * 1024 * 1024
+        // Size the guest for a burst of transfers, then give unused memory
+        // back to macOS as the queue drains. All sizes are in whole MiB.
+        let mib: UInt64 = 1024 * 1024
+        let ceiling = min(ProcessInfo.processInfo.physicalMemory / mib / 3, 16 * 1024)
+        config.memorySize = max(512, ceiling) * mib
+        config.memoryBalloonDevices = [VZVirtioTraditionalMemoryBalloonDeviceConfiguration()]
         config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         config.socketDevices = [VZVirtioSocketDeviceConfiguration()]
         config.networkDevices = []
@@ -127,21 +139,32 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
         vm = VZVirtualMachine(configuration: config)
         super.init()
         vm.delegate = self
+        if let balloon = vm.memoryBalloonDevices.first as? VZVirtioTraditionalMemoryBalloonDevice {
+            let capacity = config.memorySize
+            // Linux also maintains page descriptors for the whole address space.
+            let base = 512 + capacity / mib / 32
+            uploads.activityChanged = { count in
+                DispatchQueue.main.async {
+                    balloon.targetVirtualMachineMemorySize = min(capacity, (base + UInt64(count) * 160) * mib)
+                }
+            }
+        }
     }
 
     func run() {
         guard let device = vm.socketDevices.first as? VZVirtioSocketDevice else { fail("setup") }
-        for port: UInt32 in [4100, 4101] {
+        for port: UInt32 in [4100, 4101, 4102] {
             let listener = VZVirtioSocketListener()
             listener.delegate = self
             listeners.append(listener)
             device.setSocketListener(listener, forPort: port)
         }
-        vm.start { result in
+        vm.start { [self] result in
             if case let .failure(error) = result {
                 fputs(error.localizedDescription + "\n", stderr)
                 fail("virtualization")
             }
+            uploads.activityChanged?(0)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [self] in
             if connections[4100] == nil { fail("setup") }
@@ -151,20 +174,35 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
     func listener(_ listener: VZVirtioSocketListener, shouldAcceptNewConnection connection: VZVirtioSocketConnection,
                   from socketDevice: VZVirtioSocketDevice) -> Bool {
         let channel = connection.destinationPort
-        guard connections[channel] == nil, channel == 4100 || channel == 4101 else { return false }
-        connections[channel] = connection
+        if channel == 4102 {
+            guard streams.count < uploads.streamBudget else { return false }
+        } else {
+            guard connections[channel] == nil, channel == 4100 || channel == 4101 else { return false }
+        }
         let fd = connection.fileDescriptor
         let flags = fcntl(fd, F_GETFL)
         guard flags >= 0, fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == 0 else { fail("setup") }
+        if channel == 4102 {
+            streams[fd] = connection
+            // Blocking relays must not exhaust the shared queue used for
+            // control traffic when many uploads run at the same time.
+            Thread.detachNewThread { [self] in
+                uploads.relay(fd)
+                DispatchQueue.main.async { self.streams.removeValue(forKey: fd) }
+            }
+            return true
+        }
+        connections[channel] = connection
+        let uploads = self.uploads
         if channel == 4100 {
             DispatchQueue.global().async {
-                copyBytes(STDIN_FILENO, fd)
+                uploads.control(from: STDIN_FILENO, to: fd, fromUI: true)
                 shutdown(fd, SHUT_WR)
                 // Never leave an orphan guest running after the GUI has gone.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
             }
             DispatchQueue.global().async {
-                copyBytes(fd, STDOUT_FILENO)
+                uploads.control(from: fd, to: STDOUT_FILENO, fromUI: false)
                 exit(0)
             }
         } else {
@@ -179,13 +217,17 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
     func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) { fail("setup") }
 }
 
-signal(SIGPIPE, SIG_IGN)
-guard VZVirtualMachine.isSupported else { fail("virtualization") }
-do {
-    let session = try Session(CommandLine.arguments)
-    session.run()
-    withExtendedLifetime(session) { dispatchMain() }
-} catch {
-    fputs(error.localizedDescription + "\n", stderr)
-    fail("virtualization")
+@main private enum Launcher {
+    static func main() {
+        signal(SIGPIPE, SIG_IGN)
+        guard VZVirtualMachine.isSupported else { fail("virtualization") }
+        do {
+            let session = try Session(CommandLine.arguments)
+            session.run()
+            withExtendedLifetime(session) { dispatchMain() }
+        } catch {
+            fputs(error.localizedDescription + "\n", stderr)
+            fail("virtualization")
+        }
+    }
 }

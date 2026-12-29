@@ -239,16 +239,20 @@ impl Desk {
         let c = &self.catalog;
         if c.sources.is_empty() {
             return col().size_full().justify_center().items_center().gap(px(12.)).pb(px(50.))
-                .child(row().size(px(62.)).rounded(px(20.)).bg(rgb(PALE)).justify_center().child(icon("search", 29., DEEP)))
-                .child(text("Rechercher des torrents", 25., INK).font_weight(FontWeight::BOLD))
+                .child(moka::view(&self.cat, 0.58))
+                .child(text("Trouver des torrents", 25., INK).font_weight(FontWeight::BOLD))
                 .when(c.load_failed, |d| d.child(text("Impossible de lire indexers.json. Vérifie le fichier et ses permissions puis relance Rottent.", 14., 0x9a3535)))
                 .when(!c.load_failed, |d| d.child(text("Ajoute un indexeur Torznab ou un flux RSS pour lancer ta première recherche.", 15., SUB))
                     .child(row().mt(px(10.)).child(pill(cx, "first-source", "plus", "Ajouter une source", Act::Show(Panel::Indexer(None)), true)
                         .debug_selector(|| "new-source".into()))));
         }
         let busy = !c.jobs.is_empty();
+        let searching = busy && c.adding.is_none();
+        let can_search =
+            !busy || (searching && c.submitted.as_deref() != Some(c.query.read(cx).value().trim()));
         let heading = match &c.submitted {
-            _ if busy && c.adding.is_none() => "Recherche en cours…".to_string(),
+            Some(q) if searching && q.is_empty() => "Nouveautés".into(),
+            _ if searching => "Recherche en cours…".to_string(),
             Some(query) => {
                 let n = c.hits.len();
                 let suffix = if query.is_empty() {
@@ -269,11 +273,11 @@ impl Desk {
         let width = ((available + 14.) / columns as f32 - 14.).floor();
         let height = (width * 1.5).clamp(170., 304.);
         let count = c.hits.len().div_ceil(columns);
-        let results = if count == 0 {
+        let results = if count == 0 && searching {
+            gallery::loading(c.grid, columns, width, height)
+        } else if count == 0 {
             let hint = if !c.errors.is_empty() {
                 "Aucun résultat disponible."
-            } else if busy {
-                "Interrogation des sources…"
             } else if c.submitted.is_none() {
                 "Saisis quelques mots ou lance une recherche vide pour voir les nouveautés."
             } else {
@@ -284,7 +288,7 @@ impl Desk {
                 .items_center()
                 .justify_center()
                 .gap(px(14.))
-                .child(icon("search", 32., VIOLET))
+                .child(moka::view(&self.cat, 0.45))
                 .child(text(hint, 14., SUB).max_w(px(365.)).text_center())
         } else {
             // Only build the visible rows, even while the transfer stats refresh.
@@ -334,19 +338,19 @@ impl Desk {
                             .min_w_0()
                             .child(Input::new(&c.query).cleanable(true)),
                     )
-                    .when(!busy, |d| {
+                    .when(can_search, |d| {
                         d.child(
                             pill(cx, "lookup", "search", "Rechercher", Act::Lookup, true)
                                 .debug_selector(|| "lookup".into()),
                         )
                     })
-                    .when(busy, |d| {
+                    .when(!can_search, |d| {
                         d.child(pill(
                             cx,
                             "cancel-lookup",
                             "close",
                             "Annuler",
-                            Act::SelectSource(c.selected),
+                            Act::CancelLookup,
                             false,
                         ))
                     }),
@@ -362,6 +366,13 @@ impl Desk {
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD),
                     )
+                    .when(searching, |r| {
+                        r.child(icon("loader-circle", 17., VIOLET).with_animation(
+                            "search-spinner",
+                            Animation::new(Duration::from_millis(1000)).repeat(),
+                            |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
+                        ))
+                    })
                     .child(gallery::controls(c.grid, cx)),
             )
             .when(!c.errors.is_empty(), |d| {

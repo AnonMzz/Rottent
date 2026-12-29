@@ -24,6 +24,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns target/Rottent.iconset -o "$bundle/Contents/Resources/Moka.icns"
 cp scripts/Info.plist "$bundle/Contents/Info.plist"
+bash scripts/videolan/macos.sh "$bundle/Contents/Resources/VideoLAN"
 codesign --force --sign - "$bundle"
 codesign --verify --strict "$bundle"
 

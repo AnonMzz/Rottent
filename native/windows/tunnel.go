@@ -1,5 +1,5 @@
-// The only host transport is OpenVPN, pinned to the numeric address selected
-// by Rust. Peers, DHT, trackers and their DNS all use the in-memory IP stack.
+// OpenVPN is pinned to the numeric endpoint selected by Rust. Peers, DHT,
+// trackers and their DNS use the in-memory stack, separate from S3 HTTPS.
 package main
 
 import (
@@ -22,6 +22,7 @@ import (
 	openvpn "github.com/n0madic/go-openvpn"
 	"github.com/n0madic/go-openvpn/pkg/netstack"
 	"github.com/n0madic/go-openvpn/pkg/ovpn"
+	"golang.org/x/time/rate"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
@@ -173,11 +174,13 @@ func (t *tunnel) config(files storage.ClientImpl) *torrent.ClientConfig {
 	return cfg
 }
 
-func (t *tunnel) start(files storage.ClientImpl) (*torrent.Client, error) {
+func (t *tunnel) start(files storage.ClientImpl, down, up *rate.Limiter) (*torrent.Client, error) {
 	// UDP trackers in the torrent library use net.ResolveUDPAddr. Ensure that
 	// any library lookup takes the same tunnel-only resolver, even on failure.
 	net.DefaultResolver = t.resolver
-	client, err := torrent.NewClient(t.config(files))
+	cfg := t.config(files)
+	cfg.DownloadRateLimiter, cfg.UploadRateLimiter = down, up
+	client, err := torrent.NewClient(cfg)
 	if err != nil {
 		return nil, err
 	}

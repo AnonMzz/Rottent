@@ -252,7 +252,8 @@ impl Profile {
         )
     }
 
-    // Only the VPN endpoint may be resolved by the host, never trackers or peers.
+    // The host resolves the VPN endpoint and the separate S3 upload
+    // endpoint. Tracker and peer lookups stay in the tunnel.
     pub fn handshake(&self, user: &str, password: &str) -> Result<Handshake> {
         let ip: Ipv4Addr = (self.host.as_str(), self.port)
             .to_socket_addrs()

@@ -4,8 +4,8 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -13,8 +13,8 @@ import (
 
 func main() {
 	var mu sync.Mutex
-	var data []byte
-	const key = "demo/00000001.rottent-aes"
+	current := 1
+	const key = "Rottent/0123456789abcdef0123456789abcdef/00000001.rottent-aes"
 	http.HandleFunc("/fixture/", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -22,6 +22,7 @@ func main() {
 			w.WriteHeader(403)
 			return
 		}
+		data, _ := os.ReadFile(fmt.Sprintf("/keys/direct-%d", current))
 		if r.URL.Query().Has("list-type") {
 			fmt.Fprint(w, "<ListBucketResult>")
 			if data != nil {
@@ -37,17 +38,12 @@ func main() {
 		w.Header().Set("ETag", `"fixture"`)
 		switch r.Method {
 		case "PUT":
-			body, e := io.ReadAll(io.LimitReader(r.Body, 2<<20))
-			if e != nil || bytes.Contains(body, []byte("test.bin")) || !strings.HasPrefix(string(body[:min(len(body), 8)]), "ROTAES02") {
-				w.WriteHeader(400)
-				return
-			}
-			data = body
-		case "GET":
+			w.WriteHeader(http.StatusForbidden)
+		case "GET", "HEAD":
 			w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
 			http.ServeContent(w, r, "object", time.Now(), bytes.NewReader(data))
 		case "DELETE":
-			data = nil
+			current++
 			w.WriteHeader(204)
 		}
 	})

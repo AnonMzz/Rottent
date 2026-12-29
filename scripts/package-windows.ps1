@@ -21,5 +21,6 @@ try {
 }
 $probe = 'invalid' | & "$root/RottentSession.exe" $root 192.0.2.1 1194 udp | ConvertFrom-Json
 if ($probe.event -ne 'fatal' -or $probe.reason -ne 'profile') { throw 'Invalid session response' }
+& "$PSScriptRoot/videolan/windows.ps1" -Destination "$root/VideoLAN"
 Copy-Item README.md "$root/README.md" -Force
 Compress-Archive -Path $root -DestinationPath "dist/Rottent-$version-Windows-x64.zip" -Force

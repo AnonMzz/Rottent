@@ -1,3 +1,8 @@
+mod activity;
+mod limits;
+mod removal;
+mod video;
+pub(crate) use activity::Activity;
 mod cards;
 mod catalog;
 mod drive;
@@ -139,10 +144,13 @@ pub(super) fn bytes(n: u64) -> String {
 }
 
 impl Filter {
-    fn accepts(self, item: &Item, online_or_reconnecting: bool) -> bool {
+    fn accepts(self, item: &Item, desk: &Desk) -> bool {
         match self {
             Self::All => true,
-            Self::Running => item.active() && online_or_reconnecting,
+            Self::Running => {
+                item.active() && (desk.online() || desk.reconnect.is_some()) && !desk.queued(item)
+            }
+            Self::Queued => desk.queued(item),
             Self::Paused => item.paused,
             Self::Done => item.finished,
         }
@@ -152,6 +160,7 @@ impl Filter {
         match self {
             Self::All => "Tous",
             Self::Running => "En cours",
+            Self::Queued => "En attente",
             Self::Paused => "En pause",
             Self::Done => "Terminés",
         }
@@ -159,6 +168,14 @@ impl Filter {
 }
 
 impl Desk {
+    fn queued(&self, item: &Item) -> bool {
+        item.active()
+            && self.online()
+            && item.live.is_none()
+            && !item.card.running
+            && !self.drive.uploading(&item.id)
+    }
+
     fn retry_countdown(&self) -> Option<u64> {
         self.reconnect
             .as_ref()
@@ -166,7 +183,7 @@ impl Desk {
             .map(|r| r.remaining_secs)
     }
 
-    fn header(&self, cx: &Context<Self>) -> Div {
+    fn vpn_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let pending = self.session_pending_or_connected() && !self.online();
         let online = self.online();
         let label: SharedString = if let Some(seconds) = self.retry_countdown() {
@@ -198,18 +215,26 @@ impl Desk {
             )
             .into_any_element()
         };
-        let vpn = button(cx, "vpn", Act::Show(Panel::Vpn))
+        button(cx, "vpn", Act::Show(Panel::Vpn))
             .debug_selector(|| "vpn".into())
-            .gap(px(8.))
-            .h(px(36.))
-            .px(px(11.))
+            .size(px(36.))
             .rounded_full()
-            .hover(|s| s.bg(rgb(SIDE)))
+            .when(online, |s| s.bg(rgb(MINT)))
+            .when(!online && !pending, |s| s.bg(rgb(SIDE)))
+            .hover(|s| s.bg(rgb(PALE)))
             .child(badge)
-            .child(
-                text(label, 14., if online { GREEN } else { INK }).font_weight(FontWeight::MEDIUM),
-            )
-            .child(icon("chevron-down", 14., SUB));
+            .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+    }
+
+    fn header(&self, cx: &Context<Self>) -> Div {
+        if self.drive.visible && self.drive.form.is_none() && self.drive.config.is_some() {
+            return div();
+        }
+        let vpn = self.vpn_button(cx);
+        let storage = self.drive.config.as_ref().map_or_else(
+            || "Configurer S3 / R2".to_owned(),
+            |cfg| format!("Stockage S3 · {}", cfg.label()),
+        );
         let header = row()
             .h(px(68.))
             .pl(px(33.))
@@ -225,14 +250,12 @@ impl Desk {
                 } else {
                     Act::Explore
                 };
-                let title = if self.drive.visible
-                    && self.drive.form.is_some()
-                    && self.drive.config.is_some()
-                {
-                    "Mon bucket"
-                } else {
-                    "Bibliothèque"
-                };
+                let title = self
+                    .drive
+                    .config
+                    .as_ref()
+                    .filter(|_| self.drive.visible && self.drive.form.is_some())
+                    .map_or("Bibliothèque", cloud::Config::label);
                 r.child(
                     button(cx, "back-library", back)
                         .debug_selector(|| "arrow-left".into())
@@ -241,7 +264,12 @@ impl Desk {
                         .px(px(9.))
                         .hover(|s| s.bg(rgb(SIDE)))
                         .child(icon("arrow-left", 19., DEEP))
-                        .child(text(title, 15., DEEP).font_weight(FontWeight::SEMIBOLD)),
+                        .child(
+                            text(title.to_owned(), 15., DEEP)
+                                .max_w(px(280.))
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD),
+                        ),
                 )
             })
             .child(div().flex_1())
@@ -249,41 +277,37 @@ impl Desk {
                 r.child(
                     button(cx, "cloud", Act::Cloud(cloud::Action::Open))
                         .debug_selector(|| "s3".into())
-                        .gap(px(7.))
-                        .h(px(35.))
-                        .px(px(11.))
+                        .size(px(36.))
                         .rounded_full()
                         .when(self.drive.config.is_some(), |s| s.bg(rgb(PALE)))
                         .hover(|s| s.bg(rgb(SIDE)))
-                        .child(icon("cloud", 18., DEEP))
-                        .child(
-                            text(
-                                if self.drive.config.is_some() {
-                                    "Mon S3"
-                                } else {
-                                    "S3 / R2"
-                                },
-                                13.,
-                                DEEP,
-                            )
-                            .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .tooltip(|w, cx| Tooltip::new("Stockage S3 et Cloudflare R2").build(w, cx)),
+                        .child(icon("cloud", 20., DEEP))
+                        .tooltip(move |w, cx| Tooltip::new(storage.clone()).build(w, cx)),
                 )
             })
             .child(vpn)
             .when(!self.drive.visible && !self.catalog.visible, |r| {
+                r.child(div().mx(px(4.)).h(px(20.)).w(px(1.)).bg(rgb(LINE)))
+            })
+            .when(!self.drive.visible && !self.catalog.visible, |r| {
                 r.child(
-                    pill(cx, "explore", "search", "Rechercher", Act::Explore, false)
-                        .debug_selector(|| "explore".into())
-                        .tooltip(|w, cx| {
-                            Tooltip::new(if cfg!(windows) {
-                                "Chercher des torrents  Ctrl+K"
-                            } else {
-                                "Chercher des torrents  ⌘K"
-                            })
-                            .build(w, cx)
-                        }),
+                    pill(
+                        cx,
+                        "explore",
+                        "globe",
+                        "Trouver des torrents",
+                        Act::Explore,
+                        false,
+                    )
+                    .debug_selector(|| "explore".into())
+                    .tooltip(|w, cx| {
+                        Tooltip::new(if cfg!(windows) {
+                            "Rechercher dans les sources Torznab et RSS  Ctrl+K"
+                        } else {
+                            "Rechercher dans les sources Torznab et RSS  ⌘K"
+                        })
+                        .build(w, cx)
+                    }),
                 )
             })
             .when(
@@ -305,19 +329,29 @@ impl Desk {
             .gap(px(25.))
             .border_b_1()
             .border_color(rgb(LINE));
-        for (i, filter) in [Filter::All, Filter::Running, Filter::Paused, Filter::Done]
-            .into_iter()
-            .enumerate()
+        for (i, filter) in [
+            Filter::All,
+            Filter::Running,
+            Filter::Queued,
+            Filter::Paused,
+            Filter::Done,
+        ]
+        .into_iter()
+        .enumerate()
         {
             let count = self
                 .library
                 .items
                 .iter()
-                .filter(|item| filter.accepts(item, self.online() || self.reconnect.is_some()))
+                .filter(|item| filter.accepts(item, self))
                 .count();
             let active = self.filter == filter;
+            if filter == Filter::Queued && count == 0 && !active {
+                continue;
+            }
             let col = if active { VIOLET } else { SUB };
             let tab = button(cx, ("filter", i), Act::Filter(filter))
+                .debug_selector(move || filter.title().into())
                 .h_full()
                 .relative()
                 .gap(px(7.))
@@ -356,11 +390,13 @@ impl Desk {
                         .child(tool(
                             cx,
                             "search",
-                            if self.search { "close" } else { "search" },
-                            if cfg!(windows) {
-                                "Filtrer la bibliothèque  Ctrl+F"
+                            if self.search { "close" } else { "filter" },
+                            if self.search {
+                                "Fermer le filtre"
+                            } else if cfg!(windows) {
+                                "Filtrer les transferts  Ctrl+F"
                             } else {
-                                "Filtrer la bibliothèque  ⌘F"
+                                "Filtrer les transferts  ⌘F"
                             },
                             Act::Search,
                         )),
@@ -380,12 +416,6 @@ impl Desk {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| destination.clone())
         };
-        let mut down = 0;
-        let mut up = 0;
-        for live in self.library.items.iter().filter_map(|i| i.live.as_ref()) {
-            down += live.download;
-            up += live.upload;
-        }
         row()
             .h(px(52.))
             .flex_none()
@@ -394,15 +424,46 @@ impl Desk {
             .bg(rgba(0xffffffbd))
             .border_t_1()
             .border_color(rgba(0x41388612))
-            .child(icon("lock", 15., DEEP))
-            .child(text("Kill switch actif", 13., DEEP).font_weight(FontWeight::MEDIUM))
+            .child(
+                button(cx, "updates", Act::Show(Panel::Updates))
+                    .debug_selector(|| "updates".into())
+                    .h(px(30.))
+                    .gap(px(5.))
+                    .px(px(8.))
+                    .when(self.update_archive().is_some(), |b| b.bg(rgb(MINT)))
+                    .hover(|b| b.bg(rgb(PALE)))
+                    .child(icon(
+                        if self.update_archive().is_some() {
+                            "done"
+                        } else {
+                            "refresh"
+                        },
+                        15.,
+                        DEEP,
+                    ))
+                    .child(text(
+                        if self.updates.busy() {
+                            "Mise à jour…"
+                        } else if self.update_archive().is_some() {
+                            "ZIP prêt"
+                        } else {
+                            "Mises à jour"
+                        },
+                        13.,
+                        DEEP,
+                    )),
+            )
+            .child(
+                button(cx, "limits", Act::Show(Panel::Transfers))
+                    .debug_selector(|| "transfer-limits".into())
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .hover(|s| s.bg(rgb(PALE)))
+                    .child(icon("settings-2", 16., DEEP))
+                    .child(text("Transferts", 13., DEEP)),
+            )
             .child(div().flex_1())
-            .child(icon("arrow-down", 16., VIOLET))
-            .child(text(format!("{}/s", bytes(down)), 13., SUB))
-            .child(div().w(px(9.)))
-            .child(icon("arrow-up", 16., DEEP))
-            .child(text(format!("{}/s", bytes(up)), 13., SUB))
-            .child(div().mx(px(10.)).w(px(1.)).h(px(17.)).bg(rgb(LINE)))
             .child(
                 button(cx, "downloads", Act::Open(None))
                     .px(px(7.))
@@ -435,6 +496,25 @@ impl Desk {
             )
     }
 
+    fn welcome(&self, title: &'static str, hint: &'static str, actions: Div) -> Div {
+        row()
+            .size_full()
+            .relative()
+            .justify_center()
+            .gap(px(30.))
+            .px(px(30.))
+            .pb(px(42.))
+            .child(
+                col()
+                    .w(px(380.))
+                    .min_w_0()
+                    .child(text(title, 28., INK).font_weight(FontWeight::BOLD))
+                    .child(text(hint, 15., SUB).mt(px(7.)))
+                    .child(actions.mt(px(23.))),
+            )
+            .child(moka::view(&self.cat, 0.92))
+    }
+
     fn empty(&self, cx: &Context<Self>) -> Div {
         let file = pill(
             cx,
@@ -452,22 +532,53 @@ impl Desk {
             Act::Show(Panel::Add),
             false,
         );
-        col()
-            .size_full()
-            .justify_center()
-            .items_center()
-            .pb(px(57.))
-            .child(self.cat.clone())
-            .child(text("On télécharge quoi ?", 30., INK).font_weight(FontWeight::BOLD))
-            .child(
-                text(
-                    "Glisse un fichier .torrent ici ou ajoute un lien magnet.",
-                    15.,
-                    SUB,
-                )
-                .mt(px(7.)),
+        self.welcome(
+            "On télécharge quoi ?",
+            "Glisse un fichier .torrent ici ou ajoute un lien magnet.",
+            row().gap(px(12.)).child(file).child(link),
+        )
+    }
+
+    fn empty_transfers(&self, filtered: bool, cx: &Context<Self>) -> Div {
+        let (title, hint) = match (self.filter, filtered) {
+            (_, true) => (
+                "Aucun nom ne correspond",
+                "Essaie un autre nom ou efface le filtre de cet onglet.",
+            ),
+            (Filter::Queued, _) => (
+                "La file est vide",
+                "Aucun transfert n’attend qu’une place se libère.",
+            ),
+            (Filter::Paused, _) => (
+                "Rien en pause",
+                "Les transferts que tu mets en pause apparaîtront ici.",
+            ),
+            (Filter::Done, _) => (
+                "Pas encore de fichier prêt",
+                "Tu retrouveras ici tes téléchargements terminés.",
+            ),
+            _ => (
+                "Rien en cours",
+                "Démarre ou reprends un transfert pour suivre sa progression ici.",
+            ),
+        };
+        let (art, label, action) = if filtered {
+            ("close", "Effacer le filtre", Act::Search)
+        } else {
+            (
+                "arrow-left",
+                "Voir tous les transferts",
+                Act::Filter(Filter::All),
             )
-            .child(row().mt(px(23.)).gap(px(12.)).child(file).child(link))
+        };
+        self.welcome(
+            title,
+            hint,
+            row().child(
+                pill(cx, "empty-action", art, label, action, false)
+                    .debug_selector(|| "empty-action".into()),
+            ),
+        )
     }
 
     // Both clipped lists use tracked offsets. Only one handle moves per event,
@@ -506,25 +617,13 @@ impl Desk {
         self.scroll_gesture = Some((event.position, now, target));
     }
 
-    fn library_view(&self, cx: &Context<Self>) -> Div {
-        let query = if self.search {
-            self.query.read(cx).value().to_lowercase()
-        } else {
-            String::new()
-        };
-        let items: Vec<_> = self
-            .library
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| {
-                self.filter
-                    .accepts(i, self.online() || self.reconnect.is_some())
-                    && (query.is_empty() || i.name.to_lowercase().contains(&query))
-            })
-            .collect();
-        if self.library.items.is_empty() {
-            return self.empty(cx);
+    fn show_activity(&self) -> bool {
+        self.online() && self.library.items.iter().any(Item::active)
+    }
+
+    fn transfer_summary(&self, cx: &Context<Self>) -> Div {
+        if self.show_activity() {
+            return self.activity.view(cx);
         }
         let active = self.library.items.iter().any(Item::active);
         let (title, hint) = if self.reconnect.is_some() {
@@ -542,12 +641,17 @@ impl Desk {
                 "En attente du VPN",
                 "Connecte le VPN pour lancer les transferts.",
             )
-        } else if active {
+        } else if self
+            .library
+            .items
+            .iter()
+            .any(|i| i.failure == Some(Failure::DiskFull))
+        {
             (
-                "Transferts en cours",
-                "Les données transitent par le tunnel OpenVPN.",
+                "Disque plein",
+                "Libère de l’espace, puis clique sur « Reprendre ».",
             )
-        } else if self.library.items.iter().any(|i| i.failed) {
+        } else if self.library.items.iter().any(|i| i.failure.is_some()) {
             (
                 "Un transfert a échoué",
                 "Vérifie le torrent et l’espace disque, puis relance-le.",
@@ -560,19 +664,53 @@ impl Desk {
                 "Reprends un téléchargement quand tu veux.",
             )
         };
+        col()
+            .flex_1()
+            .gap(px(5.))
+            .child(text(title, 18., INK).font_weight(FontWeight::SEMIBOLD))
+            .child(text(hint, 13., SUB))
+    }
+
+    fn library_view(&self, cx: &Context<Self>) -> Div {
+        let query = if self.search {
+            self.query.read(cx).value().trim().to_lowercase()
+        } else {
+            String::new()
+        };
+        let items: Vec<_> = self
+            .library
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| {
+                self.filter.accepts(i, self)
+                    && (query.is_empty() || i.name.to_lowercase().contains(&query))
+            })
+            .collect();
+        if self.library.items.is_empty() {
+            return self.empty(cx);
+        }
+        if items.is_empty() {
+            return div()
+                .relative()
+                .size_full()
+                .child(
+                    img("art/sky.svg")
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Fill)
+                        .opacity(0.65),
+                )
+                .child(self.empty_transfers(!query.is_empty(), cx));
+        }
         let banner = row()
             .w_full()
             .flex_none()
             .gap(px(15.))
             .pb(px(12.))
-            .child(self.cat.clone())
-            .child(
-                col()
-                    .flex_1()
-                    .gap(px(5.))
-                    .child(text(title, 18., INK).font_weight(FontWeight::SEMIBOLD))
-                    .child(text(hint, 13., SUB)),
-            );
+            .child(self.transfer_summary(cx))
+            .child(moka::view(&self.cat, 0.4));
         let list = col()
             .id("list")
             .gap(px(14.))
@@ -580,13 +718,6 @@ impl Desk {
             .overflow_hidden()
             .track_scroll(&self.library_scroll)
             .pb(px(16.))
-            .when(items.is_empty(), |d| {
-                d.child(
-                    text("Aucun torrent dans cette vue.", 15., SUB)
-                        .mt(px(42.))
-                        .text_center(),
-                )
-            })
             .children(items.into_iter().map(|(i, item)| self.item(i, item, cx)));
         col()
             .size_full()
@@ -613,19 +744,38 @@ impl Desk {
 
     fn alert(&self, cx: &Context<Self>) -> Div {
         row()
-            .gap(px(9.))
-            .px(px(12.))
-            .py(px(8.))
-            .bg(rgb(0xffedec))
-            .rounded(px(11.))
+            .occlude()
+            .gap(px(11.))
+            .p(px(12.))
+            .rounded(px(15.))
+            .bg(rgb(WHITE))
+            .border_1()
+            .border_color(rgb(LINE))
             .flex_none()
-            .child(icon("alert", 18., DEEP))
-            .child(text(self.message.clone().unwrap_or_default(), 13., 0x9a3535).flex_1())
-            .child(tool(cx, "dismiss", "close", "Fermer", Act::Dismiss).size(px(24.)))
+            .child(
+                row()
+                    .size(px(32.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(0xffedec))
+                    .child(icon("alert", 18., 0xa33545)),
+            )
+            .child(
+                text(self.message.clone().unwrap_or_default(), 14., INK)
+                    .whitespace_normal()
+                    .line_height(px(19.))
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .child(tool(cx, "dismiss", "close", "Fermer", Act::Dismiss).size(px(26.)))
     }
 
     fn panel(&self, panel: Panel, cx: &Context<Self>) -> Div {
         let (heading, glyph) = match panel {
+            Panel::Removal => ("Retirer le torrent ?", "bin"),
+            Panel::Transfers => ("Transferts", "settings-2"),
+            Panel::Updates => ("Mises à jour", "refresh"),
             Panel::Storage => ("Où enregistrer le torrent ?", "download"),
             Panel::Destination => ("Dossier de destination", "folder"),
             Panel::Indexer(None) => ("Ajouter une source", "globe"),
@@ -657,9 +807,38 @@ impl Desk {
                             .font_weight(FontWeight::BOLD)
                             .flex_1(),
                     )
-                    .child(tool(cx, "close", "close", "Fermer", Act::Close)),
+                    .when(
+                        self.removal.as_ref().is_none_or(|r| r.status().is_none()),
+                        |el| el.child(tool(cx, "close", "close", "Fermer", Act::Close)),
+                    ),
             );
         match panel {
+            Panel::Removal => {
+                card = self.removal_panel(card, cx);
+            }
+            Panel::Transfers => {
+                card = self.limits_panel(card, cx);
+            }
+            Panel::Updates => {
+                let on = self.library.updates.automatic;
+                card = card
+                    .child(text(format!("Rottent {}  ·  {}",env!("CARGO_PKG_VERSION"),if cfg!(windows) {"Windows x64"} else {"macOS Apple Silicon"}),14.,SUB))
+                    .child(button(cx,"automatic",Act::AutoUpdate)
+                        .debug_selector(||"auto-update".into())
+                        .p(px(12.)).rounded(px(12.)).gap(px(10.)).bg(rgb(WHITE))
+                        .hover(|s|s.bg(rgb(PALE)))
+                        .child(text("Téléchargement automatique",14.,INK).font_weight(FontWeight::SEMIBOLD).flex_1())
+                        .child(row().w(px(34.)).h(px(20.)).px(px(3.)).rounded_full()
+                            .bg(rgb(if on {VIOLET}else{0xb3afc9})).when(on,|r|r.justify_end())
+                            .child(div().size(px(14.)).rounded_full().bg(rgb(WHITE)))))
+                    .child(text("À la connexion au VPN puis toutes les 24 h, Rottent vérifie GitHub et télécharge la dernière version stable dans « Terminés ». Le ZIP est vérifié par SHA-256. Tu choisis quand l’installer.",13.,SUB))
+                    .when(!self.online(),|d|d.child(text("Connecte le VPN pour accéder à GitHub.",13.,DEEP)))
+                    .when(!self.updates.status.is_empty(), |d|d.child(text(self.updates.status.clone(),14.,DEEP)))
+                    .when_some(self.update_archive(),|d,(version,_)|d.child(text(format!("Extrais le ZIP {version} et quitte Rottent avant de remplacer l’application."),13.,SUB)))
+                    .child(row().gap(px(8.)).justify_end()
+                        .when(self.online() && !self.updates.busy(), |r|r.child(pill(cx,"check-update","refresh","Vérifier et télécharger",Act::CheckUpdate,self.update_archive().is_none())))
+                        .when(self.update_archive().is_some(),|r|r.child(pill(cx,"open-update","folder","Voir le ZIP",Act::RevealUpdate,true))));
+            }
             Panel::Storage => {
                 card = self.placement_panel(card, cx);
             }
@@ -744,7 +923,7 @@ impl Desk {
                     )));
             }
             Panel::Vpn => {
-                card = card.child(text("Le kill switch bloque les transferts de Rottent tant que le tunnel VPN est indisponible.",14.,SUB));
+                card = card.child(text("Le coupe-circuit bloque BitTorrent si le VPN tombe. Les envois et la lecture vidéo S3 passent en direct par HTTPS.",14.,SUB));
                 if let Some(profile) = &self.profile {
                     let file = self
                         .library
@@ -917,7 +1096,19 @@ impl Desk {
             }
         }
         if self.message.is_some() {
-            card = card.child(self.alert(cx));
+            card = if matches!(panel, Panel::Transfers | Panel::Removal) {
+                card.child(
+                    div()
+                        .id("transfer-error")
+                        .debug_selector(|| "transfer-error".into())
+                        .w_full()
+                        .max_h(px(74.))
+                        .overflow_y_scroll()
+                        .child(self.alert(cx)),
+                )
+            } else {
+                card.child(self.alert(cx))
+            };
         }
         div()
             .absolute()
@@ -942,8 +1133,11 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.drive.player.is_some() {
+            return self.video_view(window, cx);
+        }
         let view = if self.drive.visible {
-            self.drive_view(cx)
+            self.drive_view(window, cx)
         } else if self.catalog.visible {
             self.catalog_view(window, cx)
         } else {
@@ -955,9 +1149,6 @@ impl Render for Desk {
             .flex_1()
             .min_w_0()
             .child(self.header(cx))
-            .when(self.message.is_some() && self.panel.is_none(), |d| {
-                d.child(div().mx(px(32.)).mb(px(8.)).child(self.alert(cx)))
-            })
             .child(div().flex_1().min_h_0().child(body))
             .child(self.footer(cx));
         let frame = row().track_focus(&self.focus);
@@ -1005,6 +1196,25 @@ impl Render for Desk {
                 },
             )
             .child(main)
+            .when(self.message.is_some() && self.panel.is_none(), |d| {
+                d.child(
+                    row()
+                        .absolute()
+                        .bottom(px(64.))
+                        .left_0()
+                        .right_0()
+                        .justify_center()
+                        .child(appear(
+                            div()
+                                .w(px(425.))
+                                .rounded(px(15.))
+                                .shadow_lg()
+                                .child(self.alert(cx)),
+                            "notice",
+                            8.,
+                        )),
+                )
+            })
             .when_some(self.panel, |d, panel| d.child(self.panel(panel, cx)))
     }
 }

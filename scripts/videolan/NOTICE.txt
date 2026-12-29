@@ -1,0 +1,10 @@
+Rottent uses the VideoLAN VLC 3.0.24 libraries and plug-ins.
+Copyright VideoLAN and the VLC authors. All rights in third-party components
+remain with their respective authors. These libraries are loaded dynamically.
+The distribution includes VLC modules covered by the GNU GPL version 2 or later.
+See COPYING.txt and the individual components' notices in the source release.
+
+Unmodified upstream builds and corresponding source
+https://download.videolan.org/pub/videolan/vlc/3.0.24/
+https://download.videolan.org/pub/videolan/vlc/3.0.24/vlc-3.0.24.tar.xz
+https://code.videolan.org/videolan/vlc/-/tree/3.0.24

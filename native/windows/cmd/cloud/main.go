@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net/http"
 	"os"
 	"strconv"
 
@@ -21,18 +20,51 @@ func main() {
 		Request uint64
 		Task    cloud.Task
 	}
-	if json.NewDecoder(os.Stdin).Decode(&cmd) != nil {
+	input := json.NewDecoder(os.Stdin)
+	if input.Decode(&cmd) != nil {
 		os.Exit(1)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { io.Copy(io.Discard, os.Stdin); cancel() }()
+	if cmd.Task.Action == "video" {
+		offsets := make(chan int64, 1)
+		cmd.Task.Reads = offsets
+		go func() {
+			defer cancel()
+			for {
+				var off int64
+				if input.Decode(&off) != nil {
+					return
+				}
+				select {
+				case offsets <- off:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	} else if cmd.Task.Action == "put" {
+		limiter := cloud.NewLimiter(cmd.Task.Download)
+		cmd.Task.Limiter = limiter
+		go func() {
+			defer cancel()
+			for {
+				var bps uint32
+				if input.Decode(&bps) != nil {
+					return
+				}
+				cloud.SetLimit(limiter, bps)
+			}
+		}()
+	} else {
+		go func() { io.Copy(io.Discard, os.Stdin); cancel() }()
+	}
 	root := "/downloads"
 	if cmd.Task.Multi {
 		root += "/" + strconv.FormatUint(uint64(cmd.Task.Volume), 10)
 	}
 	out := json.NewEncoder(os.Stdout)
-	cloud.Run(ctx, cmd.Task, nil, &http.Transport{}, root, func(e cloud.Event) {
+	cloud.Run(ctx, cmd.Task, nil, cmd.Task.Transport(nil, directS3(cmd.Request)), root, func(e cloud.Event) {
 		e["event"] = "cloud"
 		e["request"] = cmd.Request
 		if out.Encode(e) != nil {

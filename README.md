@@ -4,34 +4,50 @@ Client BitTorrent en Rust et GPUI pour macOS Apple Silicon et Windows x64. OpenV
 
 ## Installation
 
-Télécharge l’archive de ta plateforme depuis [les releases du dépôt privé](https://github.com/AnonMzz/Rottent/releases/latest). Le fichier `SHA256SUMS.txt` permet de vérifier les deux archives.
+Télécharge l’archive de ta plateforme depuis [les releases publiques de Rottent](https://github.com/AnonMzz/Rottent/releases/latest). Le fichier `SHA256SUMS.txt` permet de vérifier les deux archives.
 
 | Plateforme | Archive | Démarrage |
 | --- | --- | --- |
 | macOS sur puce Apple | `Rottent-…-macOS-arm64.zip` | Décompresse puis ouvre `Rottent.app`. La signature est locale, sans notarisation. |
-| Windows 10 ou 11 x64 | `Rottent-…-Windows-x64.zip` | Extrais tout le dossier et lance `Rottent.exe`. Garde `RottentSession.exe` à côté. Les exécutables ne sont pas signés. |
+| Windows 10 ou 11 x64 | `Rottent-…-Windows-x64.zip` | Extrais tout le dossier et lance `Rottent.exe`. Garde `RottentSession.exe` et le dossier `VideoLAN` à côté de `Rottent.exe`. Les exécutables ne sont pas signés. |
 
 Sur Windows, le moteur OpenVPN fonctionne dans le processus auxiliaire sans pilote réseau ni privilèges administrateur. Choisis un profil TUN IPv4 avec certificats intégrés, chiffrement AEAD et un bloc `tls-crypt`, `tls-crypt-v2` ou `tls-auth`. Les profils anciens, notamment CBC, et certaines directives avancées sont incompatibles. Les raccourcis utilisent Ctrl sous Windows et ⌘ sur Mac.
+
+## Mises à jour
+
+Dans la barre du bas, clique sur **Mises à jour** puis **Vérifier et télécharger**. Tu peux aussi activer **Téléchargement automatique**. Le contrôle a lieu dès que le VPN est connecté après le démarrage, puis toutes les 24 h tant que Rottent reste ouvert. Il est désactivé par défaut.
+
+Le moteur consulte la [dernière version stable sur GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) sans identifiant. Il sélectionne le ZIP de ta plateforme, contrôle sa taille et compare son SHA-256 à [l’empreinte fournie par GitHub](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). Si une nouvelle version est prête, clique sur **Voir le ZIP** pour la retrouver dans **Terminés**. Extrais l’archive et quitte Rottent avant de remplacer l’application. Sous Windows, remplace le dossier entier pour garder le moteur et l’interface à la même version.
 
 ## Démarrer
 
 1. Quitte toute version déjà ouverte puis lance Rottent.
-2. Clique sur le bouton VPN ou utilise ⌘, pour importer un profil `.ovpn`. Renseigne tes identifiants si le profil en demande. Tu peux cliquer sur **Enregistrer** sans te connecter. **Se connecter** enregistre également les deux champs avant de démarrer la session.
-3. Utilise **Rechercher** (⌘K), ajoute un lien magnet avec ⌘N ou ouvre un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque le tunnel est prêt.
-4. Clique sur le dossier en bas à droite pour ouvrir la destination actuelle ou sur **Modifier** pour la changer. Le dossier d’une carte ouvre les fichiers de ce torrent. Retirer un torrent conserve ses fichiers.
+2. Clique sur l’icône du VPN ou utilise ⌘, pour importer un profil `.ovpn`. Renseigne tes identifiants si le profil en demande. Tu peux cliquer sur **Enregistrer** sans te connecter. **Se connecter** enregistre également les deux champs avant de démarrer la session.
+3. Utilise **Trouver des torrents** (⌘K), ajoute un lien magnet avec ⌘N ou ouvre un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque le tunnel est prêt.
+4. Clique sur le dossier en bas à droite pour ouvrir la destination actuelle ou sur **Modifier** pour la changer. Le dossier d’une carte ouvre les fichiers de ce torrent. Clique sur la corbeille pour choisir les copies à supprimer.
 
 ⌘F filtre la bibliothèque. Le client peut envoyer des morceaux pendant la réception et arrête le partage une fois le torrent terminé. Le moteur attend un identifiant BitTorrent v1 pour les magnets.
 
 Sur Mac, utilise le menu **Fenêtre** pour réduire l’application (⌘M) ou basculer en plein écran (⌃⌘F). ⌘W et ⌘Q quittent Rottent. Sous Windows, les commandes de fenêtre restent en haut à droite.
 
+## Retirer un torrent
+
+La corbeille ouvre une confirmation. Par défaut, **Retirer de la liste** arrête le transfert et conserve tous ses fichiers. La carte et ses repères de reprise disparaissent. Pour continuer le téléchargement plus tard, utilise plutôt **Pause**.
+
+- **Supprimer du disque** efface les fichiers de ce torrent dans sa destination d’origine. Les autres fichiers du dossier sont conservés.
+- **Supprimer de S3** supprime les objets liés au torrent sur le bucket d’origine et annule l’envoi multipart encore référencé, même avec AES. Connecte le VPN et relie ce bucket pour utiliser cette option.
+- Coche les deux cases pour **Supprimer les deux**. Rottent attend l’arrêt du transfert et la confirmation de S3 avant d’effacer les fichiers locaux. La suppression locale est définitive.
+
+En cas d’erreur, la carte reste disponible pour réessayer. Une suppression déjà effectuée ne peut pas être annulée. Pour un ancien lien magnet sans liste de fichiers, Rottent peut refuser de supprimer une copie qu’il ne sait pas identifier. Le gestionnaire S3 et le dossier de la carte permettent alors de vérifier les fichiers. Les copies téléchargées séparément depuis le gestionnaire S3 sont indépendantes.
+
 ## Rechercher des torrents
 
-Ouvre **Rechercher** avec ⌘K sur Mac ou Ctrl+K sur Windows. Clique sur **Ajouter une source**. Rottent ne fournit aucun indexeur par défaut.
+Ouvre **Trouver des torrents** avec ⌘K sur Mac ou Ctrl+K sur Windows. Clique sur **Ajouter une source**. Rottent ne fournit aucun indexeur par défaut.
 
 - Pour **Torznab**, colle l’URL complète de l’API et, si nécessaire, sa clé. Pour une instance [Jackett](https://github.com/Jackett/Jackett#api-usage) sur cet ordinateur, l’adresse de recherche agrégée peut être `http://127.0.0.1:9117/api/v2.0/indexers/all/results/torznab/api`. Tu peux aussi coller l’URL Torznab d’un indexeur Prowlarr. Une clé présente dans le paramètre `apikey` est reprise si le champ dédié est vide. Rottent envoie les mots-clés aux indexeurs Torznab sélectionnés.
 - Pour **RSS**, colle l’URL du flux complet, y compris les paramètres d’accès éventuels. Rottent récupère le flux et filtre les titres sur cet appareil. Tous les mots saisis doivent être présents, dans n’importe quel ordre. Seules les entrées encore présentes dans le flux sont consultables.
 
-Enregistre jusqu’à huit sources. Choisis une source à gauche ou garde **Toutes les sources**, saisis ta recherche puis appuie sur Entrée. Laisse le champ vide pour demander les nouveautés. Le bouton de réglage à droite d’une source permet de la modifier ou de la supprimer.
+Enregistre jusqu’à huit sources. À l’ouverture, Rottent demande les nouveautés sans envoyer de mots-clés. La grille ou la liste s’anime jusqu’aux premiers résultats. Tu peux lancer une autre recherche immédiatement. Choisis une source à gauche ou garde **Toutes les sources**, saisis ta recherche puis appuie sur Entrée. Laisse le champ vide pour demander les nouveautés. Le bouton de réglage à droite d’une source permet de la modifier ou de la supprimer.
 
 Rottent affiche jusqu’à 100 résultats par source, regroupe les doublons par empreinte ou lien et classe les résultats par nombre de seeders. Les flèches ↑ et ↓ indiquent les seeders et les leechers lorsque la source les fournit. Clique sur **Ajouter** pour importer le magnet v1 ou récupérer le fichier `.torrent`. Le moteur vérifie le fichier avant de l’ajouter. Les résultats restent en mémoire pendant la session.
 
@@ -44,11 +60,23 @@ Rottent affiche jusqu’à 100 résultats par source, regroupe les doublons par 
 
 Les URL et clés sont enregistrées **en clair** dans `indexers.json`, dans le même dossier privé que `vpn.json`. Évite de partager ce fichier. Rottent ne sauvegarde pas l’historique des recherches. Les magnets et les métadonnées des torrents ajoutés peuvent contenir des liens privés.
 
+## Gérer les transferts
+
+Le bouton **Transferts** en bas de la fenêtre permet de régler la file et les débits. Rottent conserve ces paramètres dans la bibliothèque.
+
+- **Total · de 1 à 99** fixe le nombre de torrents actifs de 1 à 99. Un torrent de plusieurs fichiers occupe une seule place. Une place libérée revient au plus ancien torrent admissible en attente.
+- **Dont vers S3** limite les torrents en mode S3 uniquement ou mixte, de 1 à 99, dans la limite du total. Avec un total de 8 et une limite S3 de 5, jusqu’à 5 des 8 torrents peuvent envoyer des fichiers au bucket. Laisse le total vide pour ne limiter que S3. Si seule la limite S3 est vide, elle suit le total. Si les deux champs sont vides, les téléchargements locaux sont illimités et les torrents S3 passent un par un. Saisir 0 équivaut à laisser le champ vide.
+- Augmenter le nombre de torrents S3 augmente la mémoire utilisée et partage le débit disponible entre davantage de transferts. Sur Mac, la mémoire demandée pour le moteur s’ajuste au nombre de sessions actives, dans la limite du tiers de la mémoire physique et de 16 Gio. Une valeur élevée peut saturer la machine. Réduire la limite remet les torrents excédentaires en attente, en conservant leurs repères de reprise.
+- **Réception** et **Envoi** fixent les plafonds BitTorrent en Kio/s. Le minimum est de 64 en réception et de 16 en envoi. Un champ vide ou 0 enlève la limite. Sur macOS, la session locale et chaque torrent vers S3 se partagent le plafond de réception. Quand des torrents locaux sont actifs, leur moteur garde au moins 16 Kio/s pour recevoir un bloc entier. De brèves pointes de débit restent possibles.
+- Désactive **Partager avec les pairs** pour arrêter l’envoi de morceaux aux autres clients. Les échanges de contrôle du protocole et les envois HTTPS vers S3 continuent. Sur macOS, changer cette option redémarre la partie BitTorrent locale de la session et peut relancer la vérification des morceaux.
+
+Dans la liste, l’entonnoir (⌘F ou Ctrl+F) filtre les transferts par nom. Le bouton de lecture apparaît pour les vidéos locales des torrents terminés, y compris les copies PC + S3. Si le torrent contient plusieurs vidéos, sélectionne le fichier à lire. La lecture locale et les aperçus fonctionnent hors connexion.
+
 ## S3 et Cloudflare R2
 
-1. Clique sur **S3 / R2**. Pour Cloudflare, saisis l’identifiant de compte ou [l’URL du service R2](https://developers.cloudflare.com/r2/api/s3/api/). Rottent utilise la région `auto`. Pour un autre fournisseur, choisis **S3 compatible** et indique son URL HTTPS ainsi que sa région. L’URL ne doit pas contenir le nom du bucket ni de chemin supplémentaire.
-2. Indique le bucket existant et ses deux clés S3. Sur R2, [crée des identifiants](https://developers.cloudflare.com/r2/api/tokens/) limités à ce bucket avec la permission **Object Read & Write**.
-3. Clique sur **Continuer**, configure le chiffrement si tu le souhaites, puis choisis **Lier le bucket**. Le VPN est nécessaire pour accéder au stockage. Si tu enregistres la configuration hors ligne, l’accès sera vérifié à la connexion, dans **Mon S3**.
+1. Clique sur le **nuage** dans la barre du haut. Pour Cloudflare, saisis l’identifiant de compte ou [l’URL du service R2](https://developers.cloudflare.com/r2/api/s3/api/). Rottent utilise la région `auto`. Pour un autre fournisseur, choisis **S3 compatible** et indique son URL HTTPS ainsi que sa région. L’URL ne doit pas contenir le nom du bucket ni de chemin supplémentaire.
+2. Renseigne **Nom du bucket** avec le nom exact chez ton fournisseur et saisis les deux clés S3. **Nom affiché** permet de choisir un alias local, par exemple « Mes archives ». Si le champ est vide, Rottent affiche le nom du bucket. Tu peux changer cet alias pendant un transfert. Sur R2, [crée des identifiants](https://developers.cloudflare.com/r2/api/tokens/) limités à ce bucket avec la permission **Object Read & Write**.
+3. Clique sur **Continuer**, configure le chiffrement si tu le souhaites, puis choisis **Lier le bucket**. La session VPN doit être ouverte pour utiliser le stockage. Si tu enregistres la configuration hors ligne, l’accès sera vérifié à la connexion, en cliquant sur le nom de ton stockage.
 
 Quand un bucket est lié, chaque ajout depuis un magnet, un fichier ou la recherche propose trois destinations. Pour plusieurs fichiers .torrent ouverts ensemble, le choix vaut pour la sélection.
 
@@ -58,11 +86,38 @@ Quand un bucket est lié, chaque ajout depuis un magnet, un fichier ou la recher
 | S3 et cet ordinateur | Fichiers en clair dans la destination locale | Copie envoyée pendant le même téléchargement |
 | Cet ordinateur uniquement | Téléchargement local classique | Aucun envoi |
 
-La destination est conservée pour chaque transfert. Les envois S3 passent par le VPN, un torrent à la fois. Rottent vérifie les morceaux en mémoire avant envoi et limite la taille d’un morceau à 32 Mio pour ces deux modes. Les fichiers sont rangés sous `Rottent/<identifiant unique>/`. Sans chiffrement, les noms et dossiers restent visibles dans le bucket. Le disque conserve la configuration, les métadonnées et la progression. Après une pause ou une coupure, la reprise S3 repart au début du premier fichier non confirmé. Les fichiers terminés restent en place. Prévois une règle de nettoyage des [envois multiparties incomplets](https://developers.cloudflare.com/r2/objects/upload-objects/) si la connexion tombe avant leur annulation.
+**Réseau.** Les pairs, les trackers et le DHT passent par le VPN de Rottent. Dans les deux modes avec S3, Rottent envoie les données directement en HTTPS depuis l’ordinateur. Ce trajet inclut la résolution de l’adresse du stockage, la création et la validation des parties et leur reprise. Le fournisseur S3 voit l’adresse IP de sortie de l’ordinateur. Si un autre VPN est configuré au niveau du système, ses règles continuent de s’appliquer. Les vidéos et leurs aperçus passent également en HTTPS direct. La liste, les restaurations sur disque et les suppressions passent par le VPN intégré.
 
-**Chiffrement facultatif.** La phrase secrète de ton choix sert à dériver une clé par fichier avec Argon2id (sel aléatoire de 16 octets, 3 passages, 32 Mio, parallélisme 2). Chaque objet porte un numéro sous une référence aléatoire, par exemple `Rottent/<identifiant unique>/00000001.rottent-aes`. Le bucket peut voir les tailles, les dates et le nombre d’objets. Les noms, l’arborescence et le contenu sont chiffrés ensemble. Après la signature `ROTAES02` et le sel, un flux [DARE v2](https://pkg.go.dev/github.com/minio/sio) en AES-256-GCM contient le chemin UTF-8 complété par des zéros sur 1 024 octets puis les données du fichier. Rottent lit uniquement le premier bloc chiffré de chaque objet pour afficher son nom. Un objet reste autonome sans fichier annexe. Les titres des torrents restent visibles sur cet ordinateur dans la bibliothèque. **Sauvegarde ta clé séparément** avant de la modifier ou de dissocier le compte. Il faut la clé d’origine pour télécharger un ancien fichier chiffré.
+La destination est conservée pour chaque transfert. Rottent vérifie les morceaux en mémoire avant envoi et limite la taille d’un morceau à 32 Mio pour ces deux modes. Les fichiers sont rangés sous `Rottent/<identifiant unique>/`. Sans chiffrement, les noms et dossiers restent visibles dans le bucket. Le disque conserve la configuration, les métadonnées et les repères de reprise.
 
-Dans **Mon S3**, clique sur **Actualiser** pour parcourir le bucket. Le filtre recherche les noms dans les objets affichés, en local. Le compteur indique la taille des objets affichés. L’icône du nuage sur une carte ouvre les objets de ce torrent. La flèche de téléchargement restaure un fichier dans **Terminés** et le déchiffre si nécessaire. Vérifie le chemin avant de confirmer la suppression d’un objet. Retirer une carte de la file ou dissocier le bucket conserve les objets distants.
+**Progression.** La flèche violette mesure la réception depuis les pairs. La flèche verte mesure les données remises au transport HTTPS vers S3, avec le surcoût éventuel du chiffrement et des nouvelles tentatives. Chaque débit est calculé sur environ trois secondes. La barre suit les données reçues. À côté du nom du bucket, « Fin dans… » estime le temps restant à partir des deux débits, lissés sur les quinze dernières secondes. Les deux étapes avancent en parallèle, donc Rottent affiche la plus longue des deux durées restantes. Au démarrage, l’estimation est provisoire jusqu’au premier envoi. Les confirmations du bucket restent enregistrées pour la reprise. La carte ne passe à 100 % qu’une fois le dernier objet finalisé.
+
+**Débit.** Chaque octet reçu doit aussi être envoyé au bucket. Rottent demande en priorité les prochains morceaux nécessaires et en reçoit d’autres en parallèle, dans une fenêtre de taille limitée. Deux parties de 8 Mio peuvent être envoyées en même temps. Les parties plus grandes sont lues en continu pour limiter la mémoire. Si le débit montant est inférieur à celui des pairs, « Tampon plein » indique que les morceaux en mémoire sont vérifiés et attendent leur envoi. La réception peut alors ralentir au rythme des envois. Rottent ne crée aucun fichier temporaire de contenu en mode **S3 uniquement**.
+
+**Disque plein.** Si une écriture locale échoue faute de place, la carte indique « Disque plein » et le transfert passe en pause. Libère de l’espace sur le disque concerné, puis clique sur **Reprendre**. La restauration d’un objet depuis S3 se relance depuis le gestionnaire. En mode S3 uniquement, Rottent doit encore pouvoir enregistrer les métadonnées et les repères de reprise sur le disque de l’application.
+
+**Après une interruption**
+
+- En **S3 uniquement**, un fichier de plus de 8 Mio reprend à la dernière partie consécutive enregistrée et vérifiée sur S3, y compris avec AES. Rottent conserve dans `library.json` l’identifiant d’envoi, les reçus de parties et des paramètres de reprise. Il vérifie ces reçus avec [ListParts](https://developers.cloudflare.com/r2/api/s3/api/) à la reconnexion. Laisse la carte dans la bibliothèque et conserve la même clé. Rottent redemande aux pairs les données qui manquent, y compris le morceau qui chevauche le point de reprise. Les données en mémoire non confirmées sont perdues à la fermeture.
+- Les parties représentent généralement 8 Mio de données. Leur taille augmente pour respecter la limite de 10 000 parties par objet. Pour un fichier de 5 000 000 000 000 octets, elle est d’environ 477 Mio. Deux petites parties peuvent être en vol. Les grandes parties sont envoyées directement en flux, avec une fenêtre de morceaux en mémoire limitée à 32 Mio ou deux gros morceaux (64 Mio maximum), hors mémoire du moteur.
+- Les fichiers de 8 Mio ou moins sont envoyés en une requête. En mode **S3 et cet ordinateur**, la reprise reste au début du premier fichier inachevé. Les objets terminés restent en place. Une restauration depuis le gestionnaire S3 vers le disque doit être relancée si elle est interrompue.
+- Les envois incomplets occupent de la place chez le fournisseur. [R2 les annule après sept jours par défaut](https://developers.cloudflare.com/r2/objects/upload-objects/#incomplete-upload-lifecycles). Si un envoi expire, le fichier concerné repart du début. Adapte la règle de cycle de vie à la durée des gros transferts. Retirer la carte sans cocher **Supprimer de S3** efface les repères locaux et laisse les objets ainsi que les parties incomplètes sur S3. Utilise **Pause** pour reprendre plus tard. Sur un autre service S3, configure le nettoyage des envois abandonnés.
+
+**Chiffrement facultatif.** La phrase secrète de ton choix sert à dériver une clé par fichier avec Argon2id (sel aléatoire de 16 octets, 3 passages, 32 Mio, parallélisme 2). Chaque objet porte un numéro sous une référence aléatoire, par exemple `Rottent/<identifiant unique>/00000001.rottent-aes`. Le bucket peut voir les tailles, les dates et le nombre d’objets. Les noms, l’arborescence et le contenu sont chiffrés ensemble. Le chemin UTF-8 occupe les 1 024 premiers octets du contenu chiffré, avec un remplissage de zéros. Les petits objets et les fichiers créés en v0.4.3 restent lisibles au format `ROTAES02` avec un flux [DARE v2](https://pkg.go.dev/github.com/minio/sio) en AES-256-GCM. Au-delà de 8 Mio, le format `ROTAES03` ajoute la taille du fichier après le sel et utilise un flux DARE v2 indépendant par partie, avec une clé dérivée par HKDF-SHA-256 liée à l’en-tête et au numéro de partie. Une nouvelle tentative utilise un nouvel aléa. Ces nouveaux objets nécessitent la v0.4.4 ou ultérieure pour la restauration. Rottent lit uniquement le premier bloc chiffré de chaque objet pour afficher son nom. Un objet reste autonome sans fichier annexe. Les titres des torrents restent visibles sur cet ordinateur dans la bibliothèque. **Sauvegarde ta clé séparément** avant de la modifier ou de dissocier le compte. Il faut la clé d’origine pour télécharger un ancien fichier chiffré.
+
+Dans le gestionnaire S3, clique sur **Actualiser** pour parcourir le bucket. Le filtre recherche les noms dans les objets affichés, en local. Le compteur indique la taille des objets affichés. L’icône du nuage sur une carte ouvre les objets de ce torrent. La flèche de téléchargement restaure un fichier dans **Terminés** et le déchiffre si nécessaire. Vérifie le chemin avant de confirmer la suppression d’un objet. Dissocier le bucket conserve les objets distants. La corbeille du torrent permet aussi de supprimer ses fichiers en une fois.
+
+### Regarder une vidéo depuis S3
+
+Clique sur le nuage pour afficher les vidéos du bucket. Chaque bannière lance la lecture. Au survol, les boutons en haut à droite permettent de télécharger ou de supprimer le fichier. Les autres fichiers, y compris les objets dont le nom reste verrouillé, apparaissent dans **Autres documents**. La section disparaît si elle est vide.
+
+**Images et titres.** Par défaut, pour les vidéos à l’écran et les lignes voisines, Rottent extrait le titre du nom de fichier et le recherche sur [Cinemeta](https://github.com/Stremio/stremio-addons/blob/master/docs/tutorial/using-cinemeta.md) via le VPN. Cela concerne aussi les titres déchiffrés. Le texte peut comporter des informations personnelles si le fichier est une vidéo privée. MetaHub reçoit l’identifiant du film ou de la série pour fournir l’image. Ni le chemin S3, ni les clés, ni le contenu de la vidéo ne sont nécessaires à ces recherches. Pour désactiver ces requêtes, ouvre **Réglages S3**, désactive **Bannières**, sélectionne **Continuer** puis **Enregistrer**. Sans correspondance ou sans recherche en ligne, le lecteur reste accessible avec le titre local.
+
+**Lecture.** Le lecteur intégré utilise [libVLC](https://www.videolan.org/vlc/libvlc.html). Il lit notamment les conteneurs MKV, MP4, MOV, AVI et WebM, selon les codecs du fichier. Pour la lecture locale, S3 et les aperçus, il sélectionne le décodage selon le codec et la machine. Quand Rottent détecte une surface matérielle, le nom du moteur apparaît à côté du format dans le lecteur (VideoToolbox sur Mac, D3D11VA ou DXVA2 sous Windows). Si le codec ou le profil ne peut pas être accéléré, le lecteur peut utiliser un décodeur logiciel. Le rendu conserve les surfaces matérielles jusqu’en 4K. En logiciel ou au-delà, il est limité à 1 920 × 1 080.
+
+**Accès S3.** L’ouverture du bucket requiert une session VPN active. Le flux vidéo et ses aperçus utilisent directement HTTPS hors du VPN intégré. La première plage à l’offset zéro est limitée à 384 Kio. Les plages suivantes font au plus 2 Mio. Le lecteur peut aussi demander un index en fin de fichier. Rottent déchiffre les blocs authentifiés si nécessaire et partage entre lecture et aperçus un cache de huit blocs de 1 Mio maximum. Il ne crée pas de copie vidéo sur le disque. Les miniatures sont calculées à la demande et gardées en mémoire le temps de la lecture. Survoler un passage éloigné peut donc déclencher des lectures S3 supplémentaires.
+
+Survole la barre pour afficher une image horodatée. Clique ou fais glisser le curseur pour te déplacer. **Espace** met en pause ou reprend, **←** et **→** reculent ou avancent de dix secondes. **↑**, **↓** et **M** règlent le son. **L** ouvre le choix des pistes audio et des sous-titres intégrés. Choisis **Désactivés** pour les masquer. **F** bascule le plein écran. **Échap** ferme le menu ou revient à la page d’origine.
 
 ## Où sont les fichiers ?
 
@@ -118,11 +173,13 @@ Le fichier séparé `library.json` conserve le chemin et l’empreinte du profil
 
 ## Lire une carte
 
-La courbe retrace le débit reçu récemment. Le temps restant est une estimation calculée à partir des octets restants et du débit courant. Clique sur le nombre de pairs pour ouvrir ou fermer le tableau.
+Pendant les transferts, le graphique à côté de Moka additionne les débits de tous les torrents actifs. La courbe violette montre la réception et la verte l’envoi, sur la même échelle. Survole le graphique pour lire les deux valeurs à un instant donné. L’historique couvre les 30 dernières secondes et reste en mémoire.
+
+Sur chaque carte locale, la petite courbe retrace le débit reçu récemment. Le temps restant est une estimation calculée à partir des octets restants et du débit courant. Clique sur le nombre de pairs pour ouvrir ou fermer le tableau, y compris en **S3 uniquement** et en mode mixte. Les envois S3 désactivent le partage de morceaux aux pairs. Le débit envoyé dans le tableau concerne uniquement BitTorrent. Le débit vers le bucket apparaît en vert sur la carte.
 
 - Les principaux pays sont regroupés par nombre de connexions. Les adresses privées et non localisées sont indiquées à part et exclues du nombre de pays.
 - Chaque colonne permet de trier le tableau. Clique à nouveau pour inverser le sens. Survole le nom de l’opérateur pour voir son nom complet et son numéro de système autonome (ASN).
-- Le débit reçu indique ce que ce pair envoie à Rottent. Le débit envoyé indique ce que Rottent lui transmet. Les compteurs sont échantillonnés toutes les 750 ms et lissés sur environ trois secondes. Un tiret indique une mesure indisponible.
+- Le débit reçu indique ce que ce pair envoie à Rottent. Le débit envoyé indique ce que Rottent lui transmet. Les débits par pair sont lissés sur environ trois secondes. En S3, le relevé est actualisé toutes les 500 ms et à chaque confirmation de partie. Un tiret indique une mesure indisponible.
 - Fais défiler les torrents depuis la carte, le résumé des pays, les titres des colonnes ou la barre à droite. Au-delà de quatre pairs, seules les lignes du tableau ont leur propre défilement. Un geste commencé sur la carte continue de déplacer la bibliothèque quand le tableau passe sous le pointeur.
 
 Le pays et l’opérateur sont estimés localement à partir des bases IPv4 [user-country et origin-asn de sapics](https://github.com/sapics/ip-location-db) sous [licence PDDL 1.0](https://opendatacommons.org/licenses/pddl/1-0/). Ils décrivent le réseau de l’adresse visible, qui peut appartenir à un hébergeur ou à un VPN. Il n’y a aucun appel à un service de géolocalisation lors des transferts. Les relevés de pairs restent en mémoire.
@@ -135,10 +192,10 @@ Le coupe-circuit concerne le moteur BitTorrent de Rottent. Les autres applicatio
 
 - Utilise un profil autonome OpenVPN TUN, IPv4, TCP ou UDP, avec un bloc `<ca>`. Les clés et certificats doivent être intégrés. Les scripts, les fichiers de clés externes et certaines options avancées ne sont pas pris en charge.
 - Rottent retient le premier serveur `remote`. Si le profil contient un nom de domaine, le système le résout avant le tunnel. Un profil avec une adresse IPv4 explicite évite cette résolution.
-- Sur macOS, un auxiliaire Swift utilise le [framework Virtualization d’Apple](https://developer.apple.com/documentation/virtualization) pour démarrer une machine Linux temporaire avec deux processeurs virtuels et 512 Mio de mémoire. Elle n’a aucune carte réseau virtuelle. Seuls les dossiers « En cours » de la destination choisie et des transferts à reprendre sont partagés. Les paramètres et secrets de connexion transitent par un canal virtio privé et sont placés en mémoire dans la machine temporaire.
-- Un second canal virtio relaie les paquets OpenVPN vers une adresse IPv4, un port et un protocole choisis avant le démarrage. La machine invitée ne choisit pas d’autre destination. Son pare-feu nftables réserve la boucle locale aux processus privilégiés. Le moteur BitTorrent s’exécute sans privilèges après validation du tunnel. Sa seule sortie IP autorisée est `tun0`. IPv6 est désactivé sur les interfaces. Le DNS du moteur utilise `1.1.1.1` via ce tunnel.
-- Sous Windows, `RottentSession.exe` est un auxiliaire natif compilé en Go. [go-openvpn](https://github.com/n0madic/go-openvpn) ouvre le tunnel et [gVisor](https://github.com/google/gvisor) fournit une pile TCP/IP en mémoire. Les connexions aux pairs, aux trackers et au DHT de [torrent](https://github.com/anacrolix/torrent) passent par cette pile. Le résolveur du moteur contacte `1.1.1.1` dans le tunnel. Les sources web, UPnP et la découverte locale sont désactivés. Le blocage repose sur la configuration des transports internes au moteur, sans modification du pare-feu Windows.
-- À la perte de la connexion, les transferts s’interrompent. Aucun mode direct n’est prévu. Le test local vérifie une coupure simulée et ne garantit pas tous les scénarios de défaillance.
+- Sur macOS, un auxiliaire Swift utilise le [framework Virtualization d’Apple](https://developer.apple.com/documentation/virtualization) pour démarrer une machine Linux temporaire avec deux processeurs virtuels et une quantité de mémoire ajustée aux transferts S3 actifs. Elle n’a aucune carte réseau virtuelle. Seuls les dossiers « En cours » de la destination choisie et des transferts à reprendre sont partagés. Les paramètres et secrets de connexion transitent par un canal virtio privé et sont placés en mémoire dans la machine temporaire.
+- Un second canal virtio relaie les paquets OpenVPN vers une adresse IPv4, un port et un protocole choisis avant le démarrage. Un troisième canal est réservé aux connexions TLS des envois S3 et des lectures vidéo en cours. L’interface fixe l’hôte et le port à partir de la configuration du bucket. La machine invitée ne peut transmettre qu’un numéro de tâche pour ouvrir ce canal. Son pare-feu nftables réserve la boucle locale aux processus privilégiés. Le moteur BitTorrent s’exécute sans privilèges après validation du tunnel. Sa seule sortie IP autorisée est `tun0`. IPv6 est désactivé sur les interfaces. Le DNS du moteur utilise `1.1.1.1` via ce tunnel.
+- Sous Windows, `RottentSession.exe` est un auxiliaire natif compilé en Go. [go-openvpn](https://github.com/n0madic/go-openvpn) ouvre le tunnel et [gVisor](https://github.com/google/gvisor) fournit une pile TCP/IP en mémoire. Les connexions aux pairs, aux trackers et au DHT de [torrent](https://github.com/anacrolix/torrent) passent par cette pile. Le résolveur du moteur contacte `1.1.1.1` dans le tunnel. Les sources web, UPnP et la découverte locale sont désactivés. Un transport HTTPS distinct utilise le réseau de Windows pour les envois S3, la lecture vidéo et les aperçus. Le blocage repose sur la configuration des transports internes au moteur, sans modification du pare-feu Windows.
+- À la perte du VPN, la session s’interrompt. BitTorrent ne bascule jamais sur la connexion directe. Le test local vérifie une coupure simulée et ne garantit pas tous les scénarios de défaillance.
 
 ## Publier une version
 
@@ -163,6 +220,8 @@ Utilise Rust stable MSVC x64, Visual Studio Build Tools avec les outils C++ et l
 cargo test --release --locked
 ```
 
+Les deux scripts de création des paquets intègrent les bibliothèques et modules VideoLAN 3.0.24. Les archives sont vérifiées par SHA-256 et conservées dans `target/native`. Sur Windows, conserve le dossier `VideoLAN` à côté de `Rottent.exe`. Les références aux sources sont dans [NOTICE.txt](scripts/videolan/NOTICE.txt).
+
 ### macOS
 
 Sur un Mac Apple Silicon, installe Rust stable récent avec rustup, Xcode, Python 3 et Go selon [go.mod](native/windows/go.mod). La compilation utilise le compilateur Swift et les outils de signature Apple. Le premier lancement du script télécharge Zig et des paquets Alpine Linux dont les empreintes sont vérifiées. Ils sont mis en cache sous `target/native`. La reconstruction ne nécessite pas Docker. L’application produite est signée localement.
@@ -175,7 +234,7 @@ open dist/Rottent.app
 
 Lance les tests après la construction. Les tests GPUI rouvrent une bibliothèque temporaire et vérifient que seuls les transferts actifs démarrent après confirmation du tunnel.
 
-Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet macOS. Il démarre un deuxième environnement temporaire qui contient un serveur OpenVPN, un tracker, un pair et un serveur HTTPS simulant S3, avec des certificats et des identifiants de test. Il vérifie l’authentification, la récupération d’un flux et d’une redirection via le tunnel, les débits et l’intégrité du fichier. En TCP, il redémarre le moteur pendant le téléchargement. Le pair ne propose ensuite que les morceaux manquants pour vérifier la réutilisation des données sur disque. En UDP, le script lance aussi le test GPUI de reconnexion, ignoré par un simple `cargo test`. Une sonde de test coupe `tun0` en plein transfert et contrôle le blocage des sorties directes. GPUI attend ensuite le nouveau tunnel et reprend la file avec le moteur du paquet macOS. Le test vérifie aussi l’envoi S3 chiffré, le mode mixte, la liste, la restauration et la suppression. La sonde et le serveur de test sont absents de l’application livrée.
+Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet macOS. Il démarre un deuxième environnement temporaire qui contient un serveur OpenVPN, un tracker, un pair et un serveur HTTPS simulant S3, avec des certificats et des identifiants de test. Il vérifie l’authentification, la récupération d’un flux et d’une redirection via le tunnel, les débits et l’intégrité du fichier. En TCP, il redémarre le moteur pendant le téléchargement. Le pair ne propose ensuite que les morceaux manquants pour vérifier la réutilisation des données sur disque. En UDP, le script lance aussi le test GPUI de reconnexion, ignoré par un simple `cargo test`. Une sonde de test coupe `tun0` en plein transfert et contrôle le blocage des sorties directes. GPUI attend ensuite le nouveau tunnel et reprend la file avec le moteur du paquet macOS. Le test vérifie que les envois chiffrés en mode S3 seul et mixte atteignent un serveur HTTPS accessible uniquement depuis le Mac. Le test vérifie aussi la lecture chiffrée hors tunnel, les sauts dans la vidéo, l’annulation et les plafonds BitTorrent. La liste, la restauration et la suppression utilisent un second serveur accessible uniquement par le VPN. La sonde coupe également le tunnel pendant la réception en mode S3 seul. Des volumes temporaires de 128 Kio dans la mémoire de l’invité vérifient la remontée des erreurs de disque plein pour un torrent local, une copie mixte et une restauration S3 chiffrée. La sonde et le serveur de test sont absents de l’application livrée.
 
 ```sh
 tests/run.sh
@@ -184,6 +243,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 cargo fmt --manifest-path worker/Cargo.toml --check
 ```
+
+Avec FFmpeg et VLC 3 installés sur le Mac, `tests/player.sh` crée un MKV de test silencieux à deux pistes audio et deux pistes de sous-titres. Il vérifie la quantité de données lues au démarrage, le rendu des sous-titres, la pause, les aperçus et la reprise après déplacement. Sur Mac, `ROTTENT_TEST_CODECS=1 tests/player.sh` ajoute deux MKV de test en HEVC 10 bits 4K et VP9. Cette option utilise les encodeurs FFmpeg hevc_videotoolbox et libvpx-vp9.
 
 Le test `tests/native.py` compile les sources de l’auxiliaire Windows pour le Mac de test et les connecte au même serveur OpenVPN local. Il vérifie les transferts TCP et UDP, la reprise et la réaction à une coupure. Il complète les tests Windows exécutés par la CI.
 

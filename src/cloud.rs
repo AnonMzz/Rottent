@@ -1,5 +1,6 @@
+pub mod removal;
 use super::*;
-use crate::protocol::{CloudObject, CloudReply, Progress};
+use crate::protocol::{CloudObject, CloudReply, Multipart, Progress};
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +24,10 @@ pub struct Target {
     pub prefix: String,
     pub completed: usize,
     #[serde(default)]
+    pub confirmed: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<Multipart>,
+    #[serde(default)]
     pub local: bool,
 }
 
@@ -31,13 +36,25 @@ pub struct Config {
     pub endpoint: String,
     pub region: String,
     pub bucket: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    alias: String,
     access: Zeroizing<String>,
     secret: Zeroizing<String>,
     password: Zeroizing<String>,
     pub encrypt: bool,
+    #[serde(default)]
+    pub offline_art: bool,
 }
 
 impl Config {
+    pub fn label(&self) -> &str {
+        if self.alias.is_empty() {
+            &self.bucket
+        } else {
+            &self.alias
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         let url = url::Url::parse(&self.endpoint).context("Adresse S3 incorrecte.")?;
         ensure!(
@@ -56,6 +73,10 @@ impl Config {
                     || b.is_ascii_digit()
                     || matches!(b, b'.' | b'-')),
             "Vérifie le nom du bucket."
+        );
+        ensure!(
+            self.alias.chars().count() <= 64 && !self.alias.chars().any(char::is_control),
+            "Choisis un nom d’affichage de 64 caractères maximum, sur une ligne."
         );
         ensure!(
             !self.region.is_empty()
@@ -83,7 +104,8 @@ impl Config {
     fn task(&self, action: &str) -> Value {
         // List needs the password to recover authenticated display paths.
         let mut cfg = self.clone();
-        if action == "delete" || (action == "put" && !cfg.encrypt) {
+        cfg.alias.clear();
+        if matches!(action, "delete" | "purge") || (action == "put" && !cfg.encrypt) {
             cfg.password = Zeroizing::default();
         }
         json!({"config":cfg,"action":action})
@@ -103,6 +125,8 @@ pub enum Action {
     Provider(bool),
     Refresh,
     More,
+    Play(usize),
+    Covers,
     Get(usize),
     Delete(usize),
     Cancel,
@@ -112,11 +136,13 @@ pub enum Action {
 pub struct Form {
     pub endpoint: Entity<InputState>,
     pub bucket: Entity<InputState>,
+    pub alias: Entity<InputState>,
     pub region: Entity<InputState>,
     pub access: Entity<InputState>,
     pub secret: Entity<InputState>,
     pub password: Entity<InputState>,
     pub encrypt: bool,
+    pub offline_art: bool,
     pub security: bool,
     pub r2: bool,
 }
@@ -140,6 +166,7 @@ impl Form {
                 false,
             ),
             bucket: field("mon-bucket", &cfg.bucket, false),
+            alias: field("Ex. Mes archives", &cfg.alias, false),
             region: field("auto", &cfg.region, false),
             access: field("Access Key ID", &cfg.access, true),
             secret: field("Secret Access Key", &cfg.secret, true),
@@ -149,6 +176,7 @@ impl Form {
                 true,
             ),
             encrypt: cfg.encrypt,
+            offline_art: cfg.offline_art,
             security: false,
             r2: cfg.endpoint.is_empty() || cfg.endpoint.ends_with(".r2.cloudflarestorage.com"),
         }
@@ -169,6 +197,7 @@ impl Form {
         let cfg = Config {
             endpoint,
             bucket: value(&self.bucket),
+            alias: value(&self.alias),
             region: if self.r2 {
                 "auto".into()
             } else {
@@ -178,6 +207,7 @@ impl Form {
             secret: Zeroizing::new(value(&self.secret)),
             password: Zeroizing::new(self.password.read(cx).value().to_string()),
             encrypt: self.encrypt && validate_key,
+            offline_art: self.offline_art,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -192,6 +222,7 @@ enum Operation {
 struct Upload {
     request: u64,
     id: String,
+    prefix: String,
     stopping: bool,
 }
 pub struct Drive {
@@ -200,6 +231,8 @@ pub struct Drive {
     pub form: Option<Form>,
     pub prefix: Entity<InputState>,
     pub objects: Vec<CloudObject>,
+    pub cinema: cinema::Cinema,
+    pub player: Option<player::Player>,
     pub more: bool,
     pub status: String,
     pub confirm: Option<String>,
@@ -209,7 +242,8 @@ pub struct Drive {
     pub failed_load: bool,
     pub filter: String,
     pending: Option<(u64, Operation)>,
-    upload: Option<Upload>,
+    cancelling: bool,
+    uploads: Vec<Upload>,
     next: u64,
 }
 
@@ -223,8 +257,7 @@ impl Drive {
                 }
                 Ok(cfg)
             });
-        let prefix =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer les fichiers affichés…"));
+        let prefix = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer les fichiers…"));
         cx.subscribe(&prefix, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         Self {
@@ -233,6 +266,8 @@ impl Drive {
             config: loaded.unwrap_or_default(),
             form: None,
             objects: vec![],
+            cinema: Default::default(),
+            player: None,
             more: false,
             confirm: None,
             unlink: false,
@@ -242,25 +277,44 @@ impl Drive {
             loaded: false,
             scroll: ScrollHandle::new(),
             pending: None,
-            upload: None,
+            cancelling: false,
+            uploads: Vec::new(),
             next: 0,
         }
     }
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
+    pub fn listing(&self) -> bool {
+        matches!(self.pending, Some((_, Operation::List(_)))) && !self.cancelling
+    }
     pub fn uploading(&self, id: &str) -> bool {
-        self.upload
+        self.uploads.iter().any(|a| !a.stopping && a.id == id)
+    }
+    pub fn label<'a>(&'a self, target: &'a Target) -> &'a str {
+        self.config
             .as_ref()
-            .is_some_and(|a| !a.stopping && a.id == id)
+            .filter(|c| c.endpoint == target.endpoint && c.bucket == target.bucket)
+            .map_or(&target.bucket, Config::label)
     }
     pub fn disconnect(&mut self) {
+        if self
+            .player
+            .as_ref()
+            .and_then(player::Player::request)
+            .is_some()
+        {
+            self.player = None;
+        }
+        self.cinema.cancel();
         self.pending = None;
-        self.upload = None;
+        self.uploads.clear();
         self.status.clear();
         self.confirm = None;
     }
     pub fn hide(&mut self) {
+        self.player = None;
+        self.cinema.cancel();
         self.visible = false;
         self.form = None;
         self.confirm = None;
@@ -276,6 +330,8 @@ impl Drive {
                 encrypted: c.encrypt,
                 prefix: format!("Rottent/{}/", uuid::Uuid::new_v4().simple()),
                 completed: 0,
+                confirmed: 0,
+                resume: None,
                 local: mode == Placement::Both,
             })
     }
@@ -299,6 +355,7 @@ impl Desk {
     fn begin_upload(&mut self, i: usize) -> Result<()> {
         let item = &self.library.items[i];
         let target = item.cloud.as_ref().unwrap();
+        let prefix = target.prefix.clone();
         let mut config = self
             .drive
             .config
@@ -315,6 +372,9 @@ impl Desk {
         task["prefix"] = json!(target.prefix);
         task["source"] = json!(item.source);
         task["completed"] = json!(target.completed);
+        if let Some(resume) = &target.resume {
+            task["resume"] = json!(resume);
+        }
         if target.local {
             let (folder, volume) = self.folder.allocate(&mut self.library, i)?;
             task["mirror"] = json!(folder);
@@ -324,30 +384,73 @@ impl Desk {
         // Persist the unique prefix before allowing any writes.
         self.folder.save(&self.library)?;
         let request = self.send_cloud(task)?;
-        self.drive.upload = Some(Upload {
+        self.drive.uploads.push(Upload {
             request,
+            prefix,
             id: self.library.items[i].id.clone(),
             stopping: false,
         });
         Ok(())
     }
 
-    pub fn pump_cloud(&mut self) {
-        if !self.online() || self.drive.upload.is_some() {
+    pub fn pump_transfers(&mut self) {
+        if !self.online() {
             return;
         }
-        while let Some(i) = self
-            .library
-            .items
-            .iter()
-            .rposition(|i| i.cloud.is_some() && i.active())
-        {
-            match self.begin_upload(i) {
-                Ok(_) => break,
+        let limits = self.library.limits;
+        let mut occupied = self.drive.uploads.len()
+            + self
+                .library
+                .items
+                .iter()
+                .filter(|item| item.card.running)
+                .count();
+        // In auto mode local downloads resume in display order. A bounded
+        // queue (and the S3 backlog) always serves the oldest torrent first.
+        let mut waiting = Vec::new();
+        for (i, item) in self.library.items.iter().enumerate().rev() {
+            if item.active() && !item.card.running {
+                waiting.push(i);
+            }
+        }
+        if limits.concurrent == 0 {
+            waiting.sort_by_key(|&i| {
+                if self.library.items[i].cloud.is_some() {
+                    usize::MAX
+                } else {
+                    i
+                }
+            });
+        }
+        for i in waiting {
+            if occupied >= limits.slots() {
+                break;
+            }
+            let item = &self.library.items[i];
+            let result = if item.cloud.is_some() {
+                if self.drive.uploads.len() >= limits.cloud_slots()
+                    || self.drive.uploads.iter().any(|a| a.id == item.id)
+                {
+                    continue;
+                }
+                self.begin_upload(i)
+            } else {
+                self.folder.start(&mut self.library, i).and_then(|command| {
+                    self.engine
+                        .as_ref()
+                        .unwrap()
+                        .commands
+                        .send(command)
+                        .map_err(|_| anyhow::anyhow!("Session interrompue."))?;
+                    self.library.items[i].card.running = true;
+                    Ok(())
+                })
+            };
+            match result {
+                Ok(()) => occupied += 1,
                 Err(e) => {
-                    self.library.items[i].failed = true;
-                    self.library.items[i].paused = true;
-                    self.message = Some(e.to_string());
+                    self.library.items[i].fail(Failure::from_error(&e));
+                    self.message = Some(Failure::message(&e));
                     self.save();
                 }
             }
@@ -357,7 +460,7 @@ impl Desk {
     pub fn stop_transfer(&mut self, id: String, cloud: bool) {
         if let Some(engine) = self.engine.as_ref().filter(|e| e.ready) {
             if cloud {
-                if let Some(a) = self.drive.upload.as_mut().filter(|a| a.id == id) {
+                if let Some(a) = self.drive.uploads.iter_mut().find(|a| a.id == id) {
                     a.stopping = true;
                     let _ = engine
                         .commands
@@ -384,7 +487,7 @@ impl Desk {
                     task["after"] =
                         json!(self.drive.objects.last().context("Page indisponible.")?.key)
                 }
-                (task, "Lecture du bucket…")
+                (task, "")
             }
             Operation::Get(key, dir) => {
                 let mut task = config.task("get");
@@ -402,6 +505,7 @@ impl Desk {
         let request = self.send_cloud(task)?;
         self.drive.confirm = None;
         self.drive.status = status.into();
+        self.drive.cancelling = false;
         self.drive.pending = Some((request, op));
         Ok(())
     }
@@ -420,6 +524,7 @@ impl Desk {
     }
 
     pub fn show_drive(&mut self, filter: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.drive.cinema.cancel();
         self.catalog.visible = false;
         self.catalog.cancel();
         self.drive.visible = true;
@@ -536,6 +641,7 @@ impl Desk {
                     }
                 }
                 self.folder.write_private(FILE, &cfg)?;
+                self.drive.cinema.clear(cx);
                 self.drive.config = Some(cfg);
                 self.drive.failed_load = false;
                 self.show_drive(String::new(), window, cx);
@@ -557,6 +663,35 @@ impl Desk {
                 self.drive.loaded = false;
                 self.drive.more = false;
                 self.manage(Operation::List(false))?;
+            }
+            Action::Covers => {
+                if let Some(f) = &mut self.drive.form {
+                    f.offline_art = !f.offline_art
+                }
+            }
+            Action::Play(i) => {
+                let obj = self.drive.objects.get(i).context("Actualise la liste.")?;
+                let clip = cinema::Clip::from_object(obj).context("Vidéo indisponible.")?;
+                let mut title = self.drive.cinema.title(&clip);
+                if let Some(ep) = clip.episode {
+                    title.push_str(&format!(" · {ep}"))
+                }
+                let mut task = self
+                    .drive
+                    .config
+                    .as_ref()
+                    .context("Configure d’abord un bucket.")?
+                    .task("video");
+                task["key"] = json!(obj.key);
+                let request = self.send_cloud(task)?;
+                self.drive.confirm = None;
+                self.focus.focus(window);
+                self.drive.player = Some(player::Player::new(
+                    Some((request, self.engine.as_ref().unwrap().commands.clone())),
+                    title,
+                    clip.format,
+                    window.is_fullscreen(),
+                ));
             }
             Action::More => self.manage(Operation::List(true))?,
             Action::Get(i) | Action::Delete(i) => {
@@ -591,6 +726,7 @@ impl Desk {
             Action::Confirm => {
                 if self.drive.unlink {
                     self.folder.remove_private(FILE)?;
+                    self.drive.cinema.clear(cx);
                     self.drive = Drive::new(&self.folder, window, cx);
                 } else if let Some(key) = self.drive.confirm.take() {
                     self.manage(Operation::Delete(key))?;
@@ -603,6 +739,7 @@ impl Desk {
                     && let Some(e) = &self.engine
                 {
                     let _ = e.commands.send(Command::CancelCloud { request: *request });
+                    self.drive.cancelling = true;
                     self.drive.status = "Annulation…".into();
                 }
             }
@@ -611,41 +748,70 @@ impl Desk {
     }
 
     pub fn cloud_event(&mut self, request: u64, reply: CloudReply) -> Option<Mood> {
-        if let Some(a) = self.drive.upload.as_ref().filter(|a| a.request == request) {
+        if let Some(a) = self.drive.uploads.iter().find(|a| a.request == request) {
             let upload_id = a.id.clone();
             let mut mood = None;
-            if !a.stopping
-                && let Some(item) = self
-                    .library
-                    .items
-                    .iter_mut()
-                    .find(|i| i.id == a.id && i.active())
+            if let Some(item) =
+                self.library.items.iter_mut().find(|i| {
+                    i.id == a.id && i.cloud.as_ref().is_some_and(|t| t.prefix == a.prefix)
+                })
             {
-                if let Some(err) = reply.error {
-                    item.paused = true;
-                    item.failed = true;
+                let target = item.cloud.as_mut().unwrap();
+                if !reply.finished && reply.error.is_none() {
+                    // A part may finish between a pause click and cancellation.
+                    // Persist its receipt without reactivating the card.
+                    let mut checkpoint = reply.completed > target.completed;
+                    if checkpoint {
+                        target.completed = reply.completed;
+                        target.resume = None;
+                    }
+                    if !reply.files.is_empty() {
+                        item.files = reply.files;
+                        checkpoint = true;
+                    }
+                    if let Some(resume) = reply.resume {
+                        target.resume = Some(*resume);
+                        checkpoint = true;
+                    }
+                    if let (Some(tag), Some(resume)) = (reply.etag, &mut target.resume)
+                        && reply.part == resume.etags.len() + 1
+                    {
+                        resume.etags.push(tag);
+                        checkpoint = true;
+                    }
+                    target.confirmed = reply.confirmed;
+                    if !a.stopping && item.active() {
+                        item.card.buffer_full = reply.buffer_full;
+                        item.card.eta_seconds = reply.eta_seconds;
+                        item.progress(Progress {
+                            id: item.id.clone(),
+                            name: reply.name,
+                            total: reply.total,
+                            done: reply.done,
+                            download: reply.download,
+                            upload: reply.upload,
+                            peers: reply.peers,
+                            ..Default::default()
+                        });
+                    } else {
+                        item.idle();
+                    }
+                    if checkpoint {
+                        self.save()
+                    }
+                } else if a.stopping {
                     item.idle();
+                } else if let Some(err) = reply.error {
+                    item.fail(reply.reason.unwrap_or_default());
                     self.message = Some(err);
                     mood = Some(Mood::Alarm);
                 } else if reply.finished {
+                    target.resume = None;
+                    target.confirmed = item.total;
                     item.done = item.total;
                     item.finished = true;
                     item.idle();
                     mood = Some(Mood::Joy);
-                } else {
-                    let target = item.cloud.as_mut().unwrap();
-                    let checkpoint = reply.completed > target.completed;
-                    target.completed = reply.completed;
-                    item.progress(Progress {
-                        id: item.id.clone(),
-                        name: reply.name,
-                        total: reply.total,
-                        done: reply.done,
-                        ..Default::default()
-                    });
-                    if checkpoint {
-                        self.save()
-                    }
                 }
             }
             if reply.finished {
@@ -653,16 +819,19 @@ impl Desk {
                     i.id == upload_id && i.finished && i.cloud.as_ref().is_some_and(|t| t.local)
                 }) && let Err(e) = self.folder.finish(&mut self.library, i)
                 {
-                    self.message = Some(e.to_string())
+                    self.message = Some(Failure::message(&e))
                 }
-                self.drive.upload = None;
+                self.drive.uploads.retain(|a| a.request != request);
                 self.save();
-                self.pump_cloud();
+                self.pump_transfers();
                 self.refresh_drive();
             }
             return mood;
         }
         if self.drive.pending.as_ref().map(|p| p.0) != Some(request) {
+            return None;
+        }
+        if !reply.finished && self.drive.cancelling {
             return None;
         }
         if !reply.finished {
@@ -675,6 +844,14 @@ impl Desk {
         }
         let (_, op) = self.drive.pending.take().unwrap();
         self.drive.status.clear();
+        // Keep the staging directory alive until the writer has closed it.
+        // A late successful delete still needs to update the visible list.
+        let cancelled = std::mem::take(&mut self.drive.cancelling);
+        if reply.cancelled
+            || (cancelled && (reply.error.is_some() || !matches!(op, Operation::Delete(_))))
+        {
+            return None;
+        }
         if let Some(err) = reply.error {
             self.message = Some(err);
             return Some(Mood::Alarm);
@@ -694,6 +871,9 @@ impl Desk {
                 .finish_restore(dir, reply.name.as_deref().unwrap_or(&key))
             {
                 Ok(path) => self.drive.status = format!("Enregistré dans {}", path.display()),
+                Err(e) if Failure::from_error(&e) == Failure::DiskFull => {
+                    self.message = Some(Failure::message(&e))
+                }
                 Err(_) => {
                     self.message = Some("Impossible de ranger le fichier dans « Terminés ».".into())
                 }
@@ -718,6 +898,108 @@ mod tests {
     };
     use gpui::{Modifiers, TestAppContext, VisualTestContext, prelude::*};
     use std::sync::mpsc;
+
+    #[gpui::test]
+    fn s3_peers_remain_visible_during_upload(cx: &mut TestAppContext) {
+        use crate::protocol::Event;
+        let home = tempfile::tempdir().unwrap();
+        let (store, library) = Store::open(home.path()).unwrap();
+        cx.update(gpui_component::init);
+        let mut handle = None;
+        let (commands, rx) = mpsc::channel();
+        let (tx, events) = mpsc::channel();
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| {
+                let mut d = Desk::new(store, library, w, cx);
+                let config: Config = serde_json::from_value(serde_json::json!({
+                    "endpoint":"https://demo.example.test", "bucket":"fixture", "region":"auto",
+                    "access":"test", "secret":"test", "encrypt":false, "password":""
+                }))
+                .unwrap();
+                assert_eq!(config.label(), "fixture");
+                d.drive.config = Some(config);
+                d.engine = Some(Engine {
+                    commands,
+                    events,
+                    ready: true,
+                });
+                d.insert(
+                    Item::from_magnet(
+                        "magnet:?xt=urn:btih:1966fc4eb9eea95a466dc4d1460ceb6d0e63b2bf",
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+                d.place(Placement::Cloud);
+                d
+            });
+            handle = Some(view.clone());
+            Root::new(view, w, cx)
+        });
+        let desk = handle.unwrap();
+        let Command::Cloud { request, .. } = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let send = |cx: &mut VisualTestContext, peers: serde_json::Value| {
+            let line = serde_json::json!({"event":"cloud","request":request,"done":16777216,"total":5000000000000_u64,
+                "download":42000,"upload":9000,"confirmed":8388608,"buffer_full":true,"eta_seconds":612,"peers":peers});
+            let event: Event = serde_json::from_value(line).unwrap();
+            tx.send(serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap())
+                .unwrap();
+            cx.update(|_, cx| desk.update(cx, |d, cx| d.poll(cx)));
+            cx.run_until_parked();
+        };
+        let click = |cx: &mut VisualTestContext, id| {
+            let at = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_mouse_move(at, None, Modifiers::default());
+            cx.simulate_click(at, Modifiers::default());
+            cx.run_until_parked();
+        };
+        send(
+            cx,
+            serde_json::json!([{"address":"1.0.0.1:8000","received":1024,"download":42000,"upload":0}]),
+        );
+        assert!(cx.debug_bounds("activity-chart").unwrap().size.width > gpui::px(100.));
+        assert!(cx.debug_bounds("s3-receive-rate").is_some());
+        assert!(cx.debug_bounds("s3-upload-rate").is_some());
+        assert!(cx.debug_bounds("s3-eta").is_some());
+        click(cx, "peers");
+        assert!(cx.debug_bounds("connection-1.0.0.1:8000").is_some());
+        click(cx, "sort-Opérateur");
+        cx.update(|_, cx| {
+            let d = desk.read(cx);
+            let live = d.library.items[0].live.as_ref().unwrap();
+            assert!(d.library.items[0].card.buffer_full);
+            assert_eq!(d.library.items[0].card.eta_seconds, Some(612));
+            assert_eq!(live.upload, 9000);
+            assert_eq!(live.peers[0].upload, Some(0));
+            assert!(
+                !serde_json::to_string(&d.library)
+                    .unwrap()
+                    .contains("1.0.0.1:8000")
+            );
+        });
+        send(cx, serde_json::json!([]));
+        // GPUI retains old selector bounds when it recycles frames.
+        assert!(cx.debug_bounds("no-connected-peer").is_some());
+        cx.update(|_, cx| {
+            assert!(
+                desk.read(cx).library.items[0]
+                    .live
+                    .as_ref()
+                    .unwrap()
+                    .peers
+                    .is_empty()
+            )
+        });
+        send(
+            cx,
+            serde_json::json!([{"address":"10.44.0.1:6881","received":100}]),
+        );
+        assert!(cx.debug_bounds("connection-10.44.0.1:6881").is_some());
+        click(cx, "peers");
+        cx.update(|_, cx| assert!(!desk.read(cx).library.items[0].card.expanded));
+    }
 
     #[gpui::test]
     fn cloud_routing_queue_and_restore(cx: &mut TestAppContext) {
@@ -748,6 +1030,7 @@ mod tests {
             for (field, value) in [
                 (f.endpoint.clone(), "https://demo.example.test"),
                 (f.bucket.clone(), "fixture"),
+                (f.alias.clone(), "  Mes archives  "),
                 (f.access.clone(), "test-id"),
                 (f.secret.clone(), "secret-only"),
                 (f.password.clone(), "pass-only"),
@@ -768,6 +1051,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(&*cfg.password, "pass-only");
                 assert!(cfg.encrypt);
+                assert_eq!(cfg.label(), "Mes archives");
                 let (commands, rx) = mpsc::channel();
                 let (_tx, events) = mpsc::channel();
                 d.folder.prepare_session(&d.library).unwrap();
@@ -786,6 +1070,8 @@ mod tests {
                     panic!("wrote to disk")
                 };
                 assert_eq!(task["action"], "put");
+                assert_eq!(task["config"]["bucket"], "fixture");
+                assert!(task["config"].get("alias").is_none());
                 assert_eq!(task["config"]["password"], "pass-only");
                 assert!(rx.try_recv().is_err());
                 assert_eq!(std::fs::read_dir(&d.folder.downloads).unwrap().count(), 0);
@@ -796,12 +1082,41 @@ mod tests {
                     request,
                     CloudReply {
                         done: 10,
+                        confirmed: 5,
+                        resume: Some(Box::new(super::Multipart {
+                            id: "session".into(),
+                            ..Default::default()
+                        })),
                         total: 20,
                         completed: 1,
                         ..Default::default()
                     },
                 );
+                let line = serde_json::json!({
+                    "event": "cloud", "request": request, "completed": 1,
+                    "confirmed": 9, "done": 17, "download": 42500, "upload": 9000,
+                    "total": 20, "part": 1, "etag": "first"
+                });
+                let event: crate::protocol::Event = serde_json::from_value(line).unwrap();
+                let crate::protocol::Event::Cloud { request, reply } =
+                    serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap()
+                else {
+                    panic!()
+                };
+                d.cloud_event(request, reply);
+                let live = d.library.items[1].live.as_ref().unwrap();
+                assert_eq!((live.download, live.upload, live.done), (42500, 9000, 17));
                 d.act(Act::Toggle(1), w, cx);
+                assert_eq!(d.library.items[1].done, 9);
+                let saved: crate::Library = d
+                    .folder
+                    .read_private("library.json", 32768)
+                    .unwrap()
+                    .unwrap();
+                let target = saved.items[1].cloud.as_ref().unwrap();
+                assert_eq!(target.resume.as_ref().unwrap().etags, ["first"]);
+                assert_eq!(target.confirmed, 9);
+                assert!(d.library.items[1].live.is_none());
                 assert!(matches!(rx.try_recv(), Ok(Command::CancelCloud { .. })));
                 let finished = || CloudReply {
                     finished: true,
@@ -825,6 +1140,8 @@ mod tests {
                     panic!()
                 };
                 assert_eq!(resume["completed"], 1);
+                assert_eq!(resume["resume"]["id"], "session");
+                assert_eq!(resume["resume"]["etags"][0], "first");
                 assert_eq!(resume["prefix"], task["prefix"]);
                 d.cloud_event(third, finished());
                 assert_eq!(std::fs::read_dir(&d.folder.downloads).unwrap().count(), 0);
@@ -860,6 +1177,7 @@ mod tests {
                     panic!()
                 };
                 assert_eq!(task["config"]["password"], "pass-only");
+                assert!(d.drive.listing() && d.drive.status.is_empty());
                 d.cloud_event(
                     list,
                     CloudReply {
@@ -871,6 +1189,7 @@ mod tests {
                         ..finished()
                     },
                 );
+                assert!(!d.drive.listing() && d.drive.loaded);
                 d.act(Act::Cloud(Action::Delete(0)), w, cx);
                 assert!(rx.try_recv().is_err());
                 d.act(Act::Cloud(Action::Cancel), w, cx);
@@ -896,6 +1215,41 @@ mod tests {
                     b"test"
                 );
                 assert!(!output.exists());
+                d.act(Act::Cloud(Action::Get(0)), w, cx);
+                let Command::Cloud { request, task } = rx.try_recv().unwrap() else {
+                    panic!()
+                };
+                let staging = d.folder.downloads.join(task["output"].as_str().unwrap());
+                std::fs::write(staging.join("data"), "partial").unwrap();
+                d.act(Act::Cloud(Action::Cancel), w, cx);
+                assert!(matches!(rx.try_recv(),Ok(Command::CancelCloud{request:r}) if r==request));
+                d.cloud_event(
+                    request,
+                    CloudReply {
+                        done: 2,
+                        total: 12,
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(d.drive.status, "Annulation…");
+                d.cloud_event(
+                    request,
+                    CloudReply {
+                        error: Some("Clé AES absente".into()),
+                        ..finished()
+                    },
+                );
+                assert!(d.message.is_none() && !staging.exists() && !d.drive.busy());
+                d.act(Act::Cloud(Action::Play(0)), w, cx);
+                let Command::Cloud { request, task } = rx.try_recv().unwrap() else {
+                    panic!()
+                };
+                assert_eq!(task["action"], "video");
+                assert_eq!(task["key"], "Rottent/unique/00000001.rottent-aes");
+                assert!(task.get("output").is_none());
+                d.act(Act::Close, w, cx);
+                assert!(matches!(rx.try_recv(),Ok(Command::CancelCloud{request:r}) if r==request));
+                assert!(d.drive.visible && d.drive.player.is_none());
                 d.act(Act::Cloud(Action::Delete(0)), w, cx);
                 d.act(Act::Cloud(Action::Confirm), w, cx);
                 assert!(

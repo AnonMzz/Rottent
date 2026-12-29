@@ -3,6 +3,7 @@ package cloud
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"io"
 	"strings"
@@ -30,7 +31,7 @@ func cipherConfig(password string, salt []byte) sio.Config {
 // relative path. A single ranged GET of the first DARE package suffices to
 // browse names. The payload cannot be separated from its authenticated name.
 const nameBytes = 1024
-const firstPackage = int64(len(magic)) + saltSize + (64 << 10) + 32
+const firstPackage = int64(headerBytes) + (64 << 10) + 32
 
 func encrypt(src io.Reader, size int64, password, name string) (io.Reader, int64, error) {
 	if password == "" {
@@ -59,17 +60,35 @@ func encrypt(src io.Reader, size int64, password, name string) (io.Reader, int64
 
 func decrypt(src io.Reader, password string) (io.Reader, string, error) {
 	header := make([]byte, len(magic)+saltSize)
-	if _, err := io.ReadFull(src, header); err != nil || string(header[:len(magic)]) != magic || password == "" {
+	if _, err := io.ReadFull(src, header); err != nil || password == "" {
 		return nil, "", errKey
 	}
-	cfg := cipherConfig(password, header[len(magic):])
-	defer clear(cfg.Key)
-	body, err := sio.DecryptReader(src, cfg)
-	if err != nil {
+	var body io.Reader
+	salt := header[len(magic):]
+	switch string(header[:len(magic)]) {
+	case magic:
+		cfg := cipherConfig(password, salt)
+		defer clear(cfg.Key)
+		var err error
+		body, err = sio.DecryptReader(src, cfg)
+		if err != nil {
+			return nil, "", errKey
+		}
+	case segmentedMagic:
+		var length [8]byte
+		if _, err := io.ReadFull(src, length[:]); err != nil {
+			return nil, "", errKey
+		}
+		size := binary.BigEndian.Uint64(length[:])
+		if size <= chunk || size > 5<<40 {
+			return nil, "", errKey
+		}
+		body = &segmentReader{s: newSegments(int64(size), salt, password), src: src}
+	default:
 		return nil, "", errKey
 	}
 	var metadata [nameBytes]byte
-	if _, err = io.ReadFull(body, metadata[:]); err != nil {
+	if _, err := io.ReadFull(body, metadata[:]); err != nil {
 		return nil, "", errKey
 	}
 	name := string(bytes.TrimRight(metadata[:], "\x00"))

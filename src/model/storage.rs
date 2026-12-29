@@ -330,6 +330,77 @@ impl Store {
         Ok(parent.join(name))
     }
 
+    // Never scan the fallback destination or unfinished torrent directories.
+    pub fn video_dir(&self, item: &Item) -> Option<PathBuf> {
+        if item.finished
+            && item.cloud.as_ref().is_none_or(|t| t.local)
+            && let Some(loc @ Location::Finished(_)) = &item.location
+        {
+            return Self::path(self.item_root(item), loc).ok();
+        }
+        None
+    }
+
+    pub fn videos(dir: PathBuf) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        if !dir.is_absolute()
+            || !dir
+                .ancestors()
+                .take(3)
+                .all(|p| directory(p).unwrap_or(false))
+        {
+            return paths;
+        }
+        let mut queue = vec![dir.clone()];
+        while let Some(folder) = queue.pop() {
+            let Ok(entries) = fs::read_dir(folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let path = entry.path();
+                if kind.is_dir() && directory(&path).unwrap_or(false) {
+                    queue.push(path)
+                } else if kind.is_file()
+                    && crate::cinema::Clip::from_name(&entry.file_name().to_string_lossy())
+                        .is_some()
+                    && let Ok(relative) = path.strip_prefix(&dir)
+                {
+                    paths.push(relative.to_owned())
+                }
+            }
+        }
+        paths.sort();
+        paths
+    }
+
+    pub fn video_path(&self, item: &Item, index: usize) -> Result<PathBuf> {
+        let dir = self
+            .video_dir(item)
+            .context("Dossier vidéo indisponible.")?;
+        let file = item
+            .videos
+            .as_ref()
+            .and_then(|v| v.get(index))
+            .context("Vidéo introuvable.")?;
+        let path = dir.join(file);
+        ensure!(
+            dir.ancestors()
+                .take(3)
+                .all(|p| directory(p).unwrap_or(false))
+                && path.parent().is_some_and(|p| p
+                    .ancestors()
+                    .take_while(|p| *p != dir)
+                    .all(|p| directory(p).unwrap_or(false)))
+                && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+                && path.canonicalize()?.starts_with(dir.canonicalize()?),
+            "La vidéo a été déplacée ou supprimée."
+        );
+        Ok(path)
+    }
+
     pub fn open_path(&self, item: Option<&Item>) -> Result<PathBuf> {
         if let Some(item) = item
             && let Some(loc) = &item.location
@@ -549,3 +620,151 @@ impl Store {
 
 #[cfg(test)]
 mod tests;
+
+// Validate the entire manifest before unlinking anything. Never recursively
+// delete a directory, even one that Rottent allocated for this transfer.
+pub(crate) struct LocalRemoval {
+    base: PathBuf,
+    files: Vec<String>,
+}
+
+impl Store {
+    pub fn local_removal(&self, library: &Library, index: usize) -> Result<LocalRemoval> {
+        let item = &library.items[index];
+        ensure!(
+            item.has_local_files() && item.moving_to.is_none(),
+            "Emplacement local indisponible."
+        );
+        let root = self.item_root(item);
+        let base = Self::path(root, item.location.as_ref().unwrap())?;
+        ensure!(
+            root.is_absolute() && directory(root)?,
+            "Rebranche le disque de destination."
+        );
+        directory(base.parent().unwrap())?;
+        directory(&base)?;
+        for (i, other) in library.items.iter().enumerate() {
+            if i == index {
+                continue;
+            }
+            let other_root = self.item_root(other);
+            for loc in other.location.iter().chain(&other.moving_to) {
+                let path = Self::path(other_root, loc)?;
+                ensure!(
+                    !path.starts_with(&base) && !base.starts_with(path),
+                    "Dossier partagé avec un autre transfert."
+                );
+            }
+        }
+        let mut files = item.removal_files()?;
+        if files.is_empty()
+            && item.finished
+            && item.total > 0
+            && valid_name(&item.name)
+            && fs::symlink_metadata(base.join(&item.name))
+                .is_ok_and(|m| m.is_file() && m.len() == item.total)
+        {
+            files.push(item.name.clone());
+        }
+        if files.is_empty() && directory(&base)? {
+            ensure!(
+                fs::read_dir(&base)?.next().is_none(),
+                "Ce magnet n’a pas encore de liste de fichiers. Vérifie son dossier avant de le retirer."
+            );
+        }
+        if let Some(target) = &item.cloud {
+            if !item.finished {
+                files.truncate(target.completed.saturating_add(1));
+            }
+            for path in &mut files {
+                ensure!(
+                    !path.split('/').any(|p| matches!(p, "" | "." | "..")),
+                    "Chemin de fichier invalide."
+                );
+                if let Some((_, child)) = path.split_once('/') {
+                    *path = child.to_owned();
+                }
+            }
+            if !item.finished && hash_name(&item.id) {
+                files.push(format!(".rottent-{}.partial", item.id));
+            }
+        }
+        #[cfg(windows)]
+        if item.cloud.is_none() && !item.finished {
+            for name in &mut files {
+                if !base.join(&*name).exists() {
+                    name.push_str(".part");
+                }
+            }
+        }
+        Ok(LocalRemoval { base, files })
+    }
+}
+
+impl LocalRemoval {
+    fn check(&self, name: &str) -> Result<Option<PathBuf>> {
+        let mut path = self.base.clone();
+        let mut parts = name.split('/').peekable();
+        while let Some(part) = parts.next() {
+            ensure!(
+                !matches!(part, "" | "." | "..") && !part.contains(['\\', '\0', ':']),
+                "Chemin de fichier invalide."
+            );
+            path.push(part);
+            if parts.peek().is_some() && !directory(&path)? {
+                return Ok(None);
+            }
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(m) => {
+                ensure!(
+                    m.is_file() && !m.is_symlink(),
+                    "Lien ou dossier inattendu. Aucun fichier ne sera supprimé à cet emplacement."
+                );
+                Ok(Some(path))
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            directory(self.base.parent().unwrap().parent().unwrap())?,
+            "Rebranche le disque de destination."
+        );
+        if directory(self.base.parent().unwrap())? && directory(&self.base)? {
+            for name in &self.files {
+                self.check(name)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn run(self) -> Result<()> {
+        self.validate()?;
+        if !directory(&self.base)? {
+            return Ok(());
+        }
+        let mut dirs = std::collections::BTreeSet::from([self.base.clone()]);
+        for name in &self.files {
+            if let Some(path) = self.check(name)? {
+                fs::remove_file(&path).context("Impossible de supprimer un fichier local. Vérifie ses permissions et ferme les applications qui l’utilisent.")?;
+                dirs.extend(
+                    path.ancestors()
+                        .skip(1)
+                        .take_while(|p| *p != self.base)
+                        .map(Path::to_owned),
+                );
+            }
+        }
+        for dir in dirs.into_iter().rev() {
+            if let Err(e) = fs::remove_dir(dir)
+                && !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty)
+            {
+                return Err(e.into());
+            }
+        }
+        Ok(())
+    }
+}

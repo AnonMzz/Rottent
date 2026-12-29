@@ -9,13 +9,35 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/anacrolix/torrent/metainfo"
 	openvpn "github.com/n0madic/go-openvpn"
 )
+
+func TestDiskFailure(t *testing.T) {
+	codes := []syscall.Errno{syscall.ENOSPC, syscall.EDQUOT}
+	if runtime.GOOS == "windows" {
+		codes = append(codes, 39, 112, 1295)
+	}
+	for _, code := range append(codes, syscall.EACCES) {
+		files := &jobFiles{failed: make(chan error, 1)}
+		files.fail(&os.PathError{Op: "write", Path: "private.bin", Err: code})
+		j := job{files: files}
+		report, stop := j.report("job", time.Now())
+		want := "disk_full"
+		if code == syscall.EACCES {
+			want = "write"
+		}
+		if !stop || report["event"] != "failed" || report["reason"] != want || len(report) != 3 {
+			t.Errorf("%v: %v", code, report)
+		}
+	}
+}
 
 func TestNoFallbackTransport(t *testing.T) {
 	tun := newTunnel(nil)
@@ -24,7 +46,7 @@ func TestNoFallbackTransport(t *testing.T) {
 		cfg.HTTPDialContext == nil || cfg.TrackerDialContext == nil || cfg.HTTPProxy != nil ||
 		!cfg.DisableWebseeds || !cfg.DisableWebtorrent || !cfg.NoDefaultPortForwarding ||
 		cfg.LocalServiceDiscovery != nil || !cfg.DisableIPv6 || !tun.resolver.PreferGo || tun.resolver.Dial == nil {
-		t.Fatal("all network paths must use the tunnel")
+		t.Fatal("all torrent network paths must use the tunnel")
 	}
 	if _, err := tun.packet("udp6", "[::]:0"); err == nil {
 		t.Fatal("unexpected IPv6 socket")
@@ -61,8 +83,7 @@ func TestPeerCounters(t *testing.T) {
 	}
 }
 
-// Exercise the OS datagram path on Windows itself. The rest of the application
-// only gets sockets on the in-process network stack.
+// Exercise the OpenVPN datagram path on Windows itself.
 func TestOpenVPNUDPTransport(t *testing.T) {
 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

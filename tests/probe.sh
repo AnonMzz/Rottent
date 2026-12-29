@@ -1,3 +1,10 @@
+# A small, disposable filesystem in guest RAM produces a real ENOSPC
+# without consuming the host's available disk space.
+for target in /downloads/disk-test /downloads/mirror-test /downloads/.rottent-disk-test; do
+    if [[ -d "$target" ]]; then
+        mount -t tmpfs -o "size=128k,uid=$owner,mode=700,nosuid,nodev,noexec" tmpfs "$target"
+    fi
+done
 (
     while [[ ! -e /downloads/cut-test ]]; do sleep .1; done
     ip link set tun0 down

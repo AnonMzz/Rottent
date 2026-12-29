@@ -17,6 +17,7 @@ pub enum Mood {
     Nap,
     Watching,
     Connecting,
+    Loading,
     Working,
     Joy,
     Alarm,
@@ -28,7 +29,6 @@ pub struct Moka {
     last: Instant,
     reaction: Option<(Mood, Instant)>,
     pub mood: Mood,
-    pub compact: bool,
     hover: bool,
     animation: Animation,
 }
@@ -67,7 +67,6 @@ impl Moka {
             start: now,
             last: now,
             reaction: None,
-            compact: false,
             mood: Mood::Nap,
             hover: false,
             animation: Animation::default(),
@@ -155,7 +154,7 @@ impl Animation {
         p.sleep += (u8::from(sleeping) as f32 - p.sleep) * ease(if sleeping { 2. } else { 14. });
         p.attention += (u8::from(over) as f32 - p.attention) * ease(9.);
         let walk = match mood {
-            Mood::Working => 1.,
+            Mood::Working | Mood::Loading => 1.,
             Mood::Connecting => 0.62,
             _ => 0.,
         };
@@ -182,18 +181,24 @@ fn local_cursor(mouse: Point<Pixels>, origin: Point<Pixels>, scale: f32) -> Poin
     (mouse - origin).map(|v| v / px(scale))
 }
 
+// One animated entity, sized by its parent for each layout.
+pub fn view(cat: &Entity<Moka>, scale: f32) -> Div {
+    div()
+        .flex_none()
+        .w(px(380. * scale))
+        .h(px(328. * scale))
+        .child(cat.clone())
+}
+
 impl Render for Moka {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scale = if self.compact { 0.40 } else { 0.92 };
         let cat = cx.entity();
         div()
             .id("moka")
             .debug_selector(|| "moka".into())
             .relative()
             .cursor_pointer()
-            .flex_none()
-            .w(px(380. * scale))
-            .h(px(328. * scale))
+            .size_full()
             .on_hover(cx.listener(|cat, over, _, cx| {
                 cat.hover = *over;
                 cx.notify();
@@ -206,14 +211,15 @@ impl Render for Moka {
                 canvas(
                     move |bounds, window, cx| {
                         // Layout, scrolling and the compact banner all change the origin.
+                        let scale = (bounds.size.width / px(380.)).max(0.01);
                         let mouse = window.mouse_position();
                         let inside = window.is_window_hovered()
                             && Bounds::new(Point::default(), window.viewport_size())
                                 .contains(&mouse);
                         let cursor = inside.then(|| local_cursor(mouse, bounds.origin, scale));
-                        cat.update(cx, |cat, _| cat.frame(cursor))
+                        (scale, cat.update(cx, |cat, _| cat.frame(cursor)))
                     },
-                    move |bounds, pose, window, _| {
+                    move |bounds, (scale, pose), window, _| {
                         let mut pen = Pen {
                             window,
                             origin: bounds.origin,
@@ -694,6 +700,23 @@ impl Pen<'_> {
         }
     }
 
+    // The clouds drift in the opposite direction to the walk.
+    fn clouds(&mut self, t: f32) {
+        for (i, (y, speed, size)) in [(62., 0.22, 16.), (126., 0.32, 11.), (35., 0.16, 8.)]
+            .into_iter()
+            .enumerate()
+        {
+            let phase = (t * speed + i as f32 * 0.37).fract();
+            let x = 340. - 300. * phase;
+            let y = y + 5. * (t * 2. + i as f32).sin();
+            let r = size * (phase.min(1. - phase) * 7.).min(1.);
+            let shade = if i == 1 { 0xddd8ff } else { 0xcac1ff };
+            self.oval(shade, x, y, 2.2 * r, 0.63 * r);
+            self.oval(shade, x - 0.95 * r, y - 0.4 * r, 0.85 * r, 0.8 * r);
+            self.oval(shade, x + 0.45 * r, y - 0.68 * r, 1.1 * r, 1.1 * r);
+        }
+    }
+
     fn draw(&mut self, p: Pose) {
         use Mood::*;
         let Pose {
@@ -706,6 +729,9 @@ impl Pen<'_> {
             sleep,
             ..
         } = p;
+        if mood == Loading {
+            self.clouds(t);
+        }
         let happy = matches!(mood, Joy | Pet);
         let alarm = mood == Alarm;
         let light = match mood {

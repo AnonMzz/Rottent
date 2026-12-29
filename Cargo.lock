@@ -5035,7 +5035,7 @@ dependencies = [
 
 [[package]]
 name = "rottent"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "base64",
@@ -5046,6 +5046,7 @@ dependencies = [
  "gpui-component-assets",
  "image",
  "libc",
+ "libloading",
  "librqbit-core",
  "objc2",
  "objc2-app-kit",

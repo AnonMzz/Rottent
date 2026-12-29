@@ -171,6 +171,7 @@ mod tests {
             assert!(!d.online() && d.library.items[2].live.is_none());
             assert_eq!(d.library.items[2].done, 256);
             d.act(Act::Remove(0), window, cx);
+            d.act(Act::ConfirmRemoval, window, cx);
             d.act(Act::Toggle(0), window, cx);
             d.insert(item(4)).unwrap();
             for (seconds, reason) in [

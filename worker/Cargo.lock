@@ -2346,6 +2346,7 @@ dependencies = [
  "base64 0.22.1",
  "libc",
  "librqbit",
+ "nix",
  "reqwest",
  "serde",
  "serde_json",
