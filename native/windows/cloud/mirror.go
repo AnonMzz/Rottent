@@ -10,8 +10,8 @@ import (
 )
 
 type entry struct {
-	key, local   string
-	offset, size int64
+	key, local, name string
+	offset, size     int64
 }
 
 // The host allocates a unique per-job directory, never a path from S3.

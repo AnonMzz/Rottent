@@ -120,6 +120,7 @@ pub struct CloudReply {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct CloudObject {
+    pub name: Option<String>,
     pub key: String,
     pub size: u64,
 }

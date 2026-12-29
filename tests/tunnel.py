@@ -101,7 +101,7 @@ def check_cloud(downloads, send, wait_for, torrent, digest):
     before = set(downloads.iterdir())
     config = dict(endpoint=f"https://{SERVER}:8443", region="auto", bucket="fixture",
                   access="local-test", secret="test", password="demo", encrypt=True)
-    key = "demo/test.bin.rottent-aes"
+    key = "demo/00000001.rottent-aes"
 
     def run(action, **params):
         send(dict(op="cloud", request=7, task=dict(action=action, config=config, **params)))
@@ -112,10 +112,10 @@ def check_cloud(downloads, send, wait_for, torrent, digest):
     run("put", id=digest, source={"Torrent": base64.b64encode(torrent).decode()}, prefix="demo/")
     assert set(downloads.iterdir()) == before
     obj, = run("list")["objects"]
-    assert obj["key"] == key and obj["size"] > len(DATA)
+    assert obj["key"] == key and obj["size"] > len(DATA) and obj["name"] == "test.bin"
     out = downloads/".rottent-test"
     out.mkdir()
-    run("get", key=key, output=out.name)
+    assert run("get", key=key, output=out.name)["name"] == "test.bin"
     assert (out/"data").read_bytes() == DATA
     run("delete", key=key)
     assert not run("list")["objects"]

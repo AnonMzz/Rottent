@@ -160,15 +160,41 @@ func TestCloudRoundTrip(t *testing.T) {
 		t.Fatal("download wrote to disk", ls)
 	}
 	q.Action = "list"
-	if entries := check()["objects"].([]Event); len(entries) != len(files) {
+	entries := check()["objects"].([]Event)
+	if len(entries) != len(files) {
 		t.Fatalf("bad list %v", entries)
 	}
+	keys := map[string]string{}
+	for _, obj := range entries {
+		key := obj["key"].(string)
+		name, ok := obj["name"].(string)
+		if !ok {
+			t.Fatalf("missing name %v", obj)
+		}
+		keys[name] = key
+		b.mu.Lock()
+		data := b.objects[key]
+		b.mu.Unlock()
+		if strings.Contains(key, "sample") || bytes.Contains(data, []byte("sample/")) {
+			t.Fatal("plaintext path on S3")
+		}
+	}
+	q.Config.Password = "wrong"
+	for _, obj := range check()["objects"].([]Event) {
+		if obj["name"] != nil {
+			t.Fatal("decrypted name with invalid key")
+		}
+	}
+	q.Config.Password = "chosen passphrase"
 	q.Output = ".rottent-test"
 	os.Mkdir(filepath.Join(root, q.Output), 0700)
 	path := filepath.Join(root, q.Output, "data")
 	for name, data := range files {
 		q.Action = "get"
-		q.Key = "test/sample/" + name + suffix
+		q.Key = keys["sample/"+name]
+		if q.Key == "" {
+			t.Fatal("missing encrypted path", name)
+		}
 		if name == "b.bin" {
 			q.Config.Password = "wrong"
 			if run()["error"] == nil {
@@ -179,7 +205,9 @@ func TestCloudRoundTrip(t *testing.T) {
 			}
 			q.Config.Password = "chosen passphrase"
 		}
-		check()
+		if check()["name"] != "sample/"+name {
+			t.Fatal("wrong name on restore")
+		}
 		got, err := os.ReadFile(path)
 		if err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("mismatch %s %d vs %d: %v", name, len(got), len(data), err)
@@ -215,7 +243,7 @@ func TestCloudRoundTrip(t *testing.T) {
 }
 
 func TestTamper(t *testing.T) {
-	body, n, e := encrypt(bytes.NewReader(make([]byte, 150000)), 150000, "pass")
+	body, n, e := encrypt(bytes.NewReader(make([]byte, 150000)), 150000, "pass", "dir/Test 文件.bin")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -225,7 +253,7 @@ func TestTamper(t *testing.T) {
 	}
 	for _, sample := range [][]byte{b[:len(b)-1], b} {
 		sample[len(sample)-1] ^= 1
-		rd, err := decrypt(bytes.NewReader(sample), "pass")
+		rd, _, err := decrypt(bytes.NewReader(sample), "pass")
 		if err == nil {
 			_, err = io.Copy(io.Discard, rd)
 		}

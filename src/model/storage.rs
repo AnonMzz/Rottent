@@ -206,7 +206,6 @@ impl Store {
             "Fichier reçu invalide."
         );
         let leaf = key.rsplit('/').next().unwrap_or("");
-        let leaf = leaf.strip_suffix(".rottent-aes").unwrap_or(leaf);
         let name = if valid_name(leaf) {
             leaf.to_owned()
         } else {

@@ -216,7 +216,34 @@ impl Desk {
             .pr(px(24.))
             .flex_none()
             .gap(px(11.))
-            .child(text("Rottent", 22., INK).font_weight(FontWeight::EXTRA_BOLD))
+            .when(!self.drive.visible && !self.catalog.visible, |r| {
+                r.child(text("Rottent", 22., INK).font_weight(FontWeight::EXTRA_BOLD))
+            })
+            .when(self.drive.visible || self.catalog.visible, |r| {
+                let back = if self.drive.visible {
+                    Act::Cloud(cloud::Action::Back)
+                } else {
+                    Act::Explore
+                };
+                let title = if self.drive.visible
+                    && self.drive.form.is_some()
+                    && self.drive.config.is_some()
+                {
+                    "Mon bucket"
+                } else {
+                    "Bibliothèque"
+                };
+                r.child(
+                    button(cx, "back-library", back)
+                        .debug_selector(|| "arrow-left".into())
+                        .h(px(36.))
+                        .gap(px(8.))
+                        .px(px(9.))
+                        .hover(|s| s.bg(rgb(SIDE)))
+                        .child(icon("arrow-left", 19., DEEP))
+                        .child(text(title, 15., DEEP).font_weight(FontWeight::SEMIBOLD)),
+                )
+            })
             .child(div().flex_1())
             .when(!self.drive.visible, |r| {
                 r.child(
@@ -245,39 +272,19 @@ impl Desk {
                 )
             })
             .child(vpn)
-            .child(if self.drive.visible {
-                pill(
-                    cx,
-                    "drive-back",
-                    "arrow-left",
-                    if self.drive.form.is_some() && self.drive.config.is_some() {
-                        "Mon bucket"
-                    } else {
-                        "Bibliothèque"
-                    },
-                    Act::Cloud(cloud::Action::Back),
-                    false,
+            .when(!self.drive.visible && !self.catalog.visible, |r| {
+                r.child(
+                    pill(cx, "explore", "search", "Rechercher", Act::Explore, false)
+                        .debug_selector(|| "explore".into())
+                        .tooltip(|w, cx| {
+                            Tooltip::new(if cfg!(windows) {
+                                "Chercher des torrents  Ctrl+K"
+                            } else {
+                                "Chercher des torrents  ⌘K"
+                            })
+                            .build(w, cx)
+                        }),
                 )
-            } else if self.catalog.visible {
-                pill(
-                    cx,
-                    "back-library",
-                    "arrow-left",
-                    "Bibliothèque",
-                    Act::Explore,
-                    false,
-                )
-            } else {
-                pill(cx, "explore", "search", "Rechercher", Act::Explore, false)
-                    .debug_selector(|| "explore".into())
-                    .tooltip(|w, cx| {
-                        Tooltip::new(if cfg!(windows) {
-                            "Chercher des torrents  Ctrl+K"
-                        } else {
-                            "Chercher des torrents  ⌘K"
-                        })
-                        .build(w, cx)
-                    })
             })
             .when(
                 !self.drive.visible && !self.catalog.visible && !self.library.items.is_empty(),
@@ -473,11 +480,12 @@ impl Desk {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        let now = cx.background_executor().now();
         let target = match &self.scroll_gesture {
             Some((position, last, handle))
                 if !matches!(event.touch_phase, TouchPhase::Started)
                     && *position == event.position
-                    && last.elapsed() < Duration::from_millis(150)
+                    && now.saturating_duration_since(*last) < Duration::from_millis(150)
                     && handle.max_offset().height > px(0.) =>
             {
                 handle.clone()
@@ -495,7 +503,7 @@ impl Desk {
             target.set_offset(offset);
             cx.notify();
         }
-        self.scroll_gesture = Some((event.position, Instant::now(), target));
+        self.scroll_gesture = Some((event.position, now, target));
     }
 
     fn library_view(&self, cx: &Context<Self>) -> Div {

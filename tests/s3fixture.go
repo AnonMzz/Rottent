@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 func main() {
 	var mu sync.Mutex
 	var data []byte
-	const key = "demo/test.bin.rottent-aes"
+	const key = "demo/00000001.rottent-aes"
 	http.HandleFunc("/fixture/", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -37,15 +38,14 @@ func main() {
 		switch r.Method {
 		case "PUT":
 			body, e := io.ReadAll(io.LimitReader(r.Body, 2<<20))
-			if e != nil || !strings.HasPrefix(string(body[:min(len(body), 8)]), "ROTAES01") {
+			if e != nil || bytes.Contains(body, []byte("test.bin")) || !strings.HasPrefix(string(body[:min(len(body), 8)]), "ROTAES02") {
 				w.WriteHeader(400)
 				return
 			}
 			data = body
 		case "GET":
 			w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
-			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
-			w.Write(data)
+			http.ServeContent(w, r, "object", time.Now(), bytes.NewReader(data))
 		case "DELETE":
 			data = nil
 			w.WriteHeader(204)

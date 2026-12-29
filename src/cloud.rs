@@ -81,9 +81,9 @@ impl Config {
     }
 
     fn task(&self, action: &str) -> Value {
-        // List and delete never need the user's encryption secret.
+        // List needs the password to recover authenticated display paths.
         let mut cfg = self.clone();
-        if matches!(action, "list" | "delete") || (action == "put" && !cfg.encrypt) {
+        if action == "delete" || (action == "put" && !cfg.encrypt) {
             cfg.password = Zeroizing::default();
         }
         json!({"config":cfg,"action":action})
@@ -207,7 +207,7 @@ pub struct Drive {
     pub loaded: bool,
     pub scroll: ScrollHandle,
     pub failed_load: bool,
-    filter: String,
+    pub filter: String,
     pending: Option<(u64, Operation)>,
     upload: Option<Upload>,
     next: u64,
@@ -223,6 +223,10 @@ impl Drive {
                 }
                 Ok(cfg)
             });
+        let prefix =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer les fichiers affichés…"));
+        cx.subscribe(&prefix, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         Self {
             visible: false,
             failed_load: loaded.is_err(),
@@ -234,8 +238,7 @@ impl Drive {
             unlink: false,
             status: String::new(),
             filter: String::new(),
-            prefix: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Filtrer par début de chemin…")),
+            prefix,
             loaded: false,
             scroll: ScrollHandle::new(),
             pending: None,
@@ -434,10 +437,10 @@ impl Desk {
             self.drive.form = Some(Form::new(None, window, cx));
         } else if !self.drive.busy() {
             self.drive.form = None;
-            self.drive.filter = filter.clone();
+            self.drive.filter = filter;
             self.drive
                 .prefix
-                .update(cx, |s, cx| s.set_value(filter, window, cx));
+                .update(cx, |s, cx| s.set_value("", window, cx));
             self.drive.objects.clear();
             self.drive.loaded = false;
             self.drive.more = false;
@@ -550,7 +553,6 @@ impl Desk {
             }
             Action::Refresh => {
                 ensure!(!self.drive.busy(), "Opération en cours.");
-                self.drive.filter = self.drive.prefix.read(cx).value().to_string();
                 self.drive.objects.clear();
                 self.drive.loaded = false;
                 self.drive.more = false;
@@ -687,7 +689,10 @@ impl Desk {
                 self.drive.more = reply.more;
                 self.drive.loaded = true;
             }
-            Operation::Get(key, dir) => match self.folder.finish_restore(dir, &key) {
+            Operation::Get(key, dir) => match self
+                .folder
+                .finish_restore(dir, reply.name.as_deref().unwrap_or(&key))
+            {
                 Ok(path) => self.drive.status = format!("Enregistré dans {}", path.display()),
                 Err(_) => {
                     self.message = Some("Impossible de ranger le fichier dans « Terminés ».".into())
@@ -854,12 +859,13 @@ mod tests {
                 else {
                     panic!()
                 };
-                assert_eq!(task["config"]["password"], "");
+                assert_eq!(task["config"]["password"], "pass-only");
                 d.cloud_event(
                     list,
                     CloudReply {
                         objects: vec![CloudObject {
-                            key: "../dir/movie.mp4.rottent-aes".into(),
+                            key: "Rottent/unique/00000001.rottent-aes".into(),
+                            name: Some("../dir/movie.mp4".into()),
                             size: 50,
                         }],
                         ..finished()
@@ -878,7 +884,13 @@ mod tests {
                     .join(task["output"].as_str().unwrap())
                     .join("data");
                 std::fs::write(&output, "test").unwrap();
-                d.cloud_event(get, finished());
+                d.cloud_event(
+                    get,
+                    CloudReply {
+                        name: Some("../dir/movie.mp4".into()),
+                        ..finished()
+                    },
+                );
                 assert_eq!(
                     std::fs::read(d.folder.root.join("Terminés/movie/movie.mp4")).unwrap(),
                     b"test"

@@ -153,7 +153,7 @@ impl Desk {
                 .child(icon(if cfg.encrypt { "lock" } else { "cloud" }, 15., DEEP))
                 .child(text(
                     if cfg.encrypt {
-                        "La copie S3 sera chiffrée en AES-256."
+                        "Contenu et noms chiffrés sur S3 en AES-256."
                     } else {
                         "La copie S3 sera envoyée sans chiffrement AES."
                     },
@@ -243,7 +243,7 @@ impl Desk {
             content=content
                 .child(col().p(px(13.)).gap(px(5.)).rounded(px(13.)).bg(rgb(PAPER))
                     .child(switch(cx,"s3-aes","Chiffrer avant l’envoi",A::ToggleEncrypt,f.encrypt).justify_start())
-                    .child(text("AES-256-GCM protège le contenu. Les noms et les tailles restent visibles.",13.,SUB).px(px(8.))))
+                    .child(text("AES-256-GCM protège le contenu, le nom et les dossiers. La taille des objets reste visible.",13.,SUB).px(px(8.))))
                 .child(field("Clé de chiffrement",&f.password,6,true).flex_none())
                 .child(text("Garde une copie de ta clé. Sans elle, les fichiers chiffrés sont irrécupérables. Tu peux aussi saisir une ancienne clé pour les relire.",13.,SUB))
                 .child(row().gap(px(9.)).child(icon("lock",16.,DEEP)).child(text("Les clés S3 et AES sont enregistrées en clair dans s3.json sur cet appareil.",13.,DEEP).flex_1()));
@@ -480,6 +480,15 @@ impl Desk {
                             .min_w_0()
                             .child(Input::new(&drive.prefix).cleanable(true)),
                     )
+                    .when(!drive.filter.is_empty(), |r| {
+                        r.child(
+                            button(cx, "all-objects", Act::Cloud(A::Open))
+                                .h(px(36.))
+                                .px(px(9.))
+                                .hover(|r| r.bg(rgb(SIDE)))
+                                .child(text("Tout le bucket", 13., DEEP)),
+                        )
+                    })
                     .child(pill(
                         cx,
                         "drive-filter",
@@ -515,12 +524,19 @@ impl Desk {
             view = view.child(confirm(
                 cx,
                 "Supprimer cet objet du bucket ?",
-                key.clone(),
+                drive
+                    .objects
+                    .iter()
+                    .find(|o| o.key == *key)
+                    .and_then(|o| o.name.as_ref())
+                    .unwrap_or(key)
+                    .clone(),
                 "Supprimer",
             ));
         }
-        let n = drive.objects.len();
-        let total = drive.objects.iter().map(|o| o.size).sum();
+        let filter = drive.prefix.read(cx).value().trim().to_lowercase();
+        let mut n = 0;
+        let mut total = 0;
         let mut rows = col()
             .id("cloud-files")
             .overflow_y_scroll()
@@ -528,9 +544,16 @@ impl Desk {
             .flex_1()
             .min_h_0();
         for (i, obj) in drive.objects.iter().enumerate() {
-            let (folder, name) = obj.key.rsplit_once('/').unwrap_or(("", &obj.key));
-            let original = name.strip_suffix(".rottent-aes");
-            let tooltip = obj.key.clone();
+            let sealed = obj.key.ends_with(".rottent-aes");
+            let display = obj.name.as_ref().unwrap_or(&obj.key);
+            if !filter.is_empty() && !display.to_lowercase().contains(&filter) {
+                continue;
+            }
+            n += 1;
+            total += obj.size;
+            let (folder, name) = display.rsplit_once('/').unwrap_or(("", display));
+            let locked = sealed && obj.name.is_none();
+            let tooltip = display.clone();
             rows = rows.child(
                 row()
                     .h(px(62.))
@@ -539,11 +562,7 @@ impl Desk {
                     .gap(px(12.))
                     .border_t_1()
                     .border_color(rgb(LINE))
-                    .child(icon(
-                        if original.is_some() { "lock" } else { "file" },
-                        18.,
-                        DEEP,
-                    ))
+                    .child(icon(if sealed { "lock" } else { "file" }, 18., DEEP))
                     .child(
                         col()
                             .flex_1()
@@ -551,13 +570,23 @@ impl Desk {
                             .gap(px(3.))
                             .id(("object", i))
                             .child(
-                                text(original.unwrap_or(name).to_owned(), 14., INK)
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate(),
+                                text(
+                                    if locked {
+                                        "Fichier verrouillé".to_owned()
+                                    } else {
+                                        name.to_owned()
+                                    },
+                                    14.,
+                                    INK,
+                                )
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate(),
                             )
                             .child(
                                 text(
-                                    if folder.is_empty() {
+                                    if locked {
+                                        format!("Clé requise ou incorrecte · {}", obj.key)
+                                    } else if folder.is_empty() {
                                         "Racine du bucket".to_owned()
                                     } else {
                                         folder.to_owned()

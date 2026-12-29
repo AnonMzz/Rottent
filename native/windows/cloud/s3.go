@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -87,7 +89,7 @@ func (q Task) run(ctx context.Context, client *torrent.Client, transport *http.T
 	}
 	switch q.Action {
 	case "list":
-		ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
 		var entries []Event
 		opts := minio.ListObjectsOptions{Prefix: q.Prefix, Recursive: true, StartAfter: q.After, MaxKeys: 101}
@@ -104,6 +106,7 @@ func (q Task) run(ctx context.Context, client *torrent.Client, transport *http.T
 		if entries == nil {
 			entries = []Event{}
 		}
+		q.resolveNames(ctx, c, entries)
 		result["objects"] = entries
 		return ctx.Err()
 	case "delete":
@@ -111,7 +114,7 @@ func (q Task) run(ctx context.Context, client *torrent.Client, transport *http.T
 		defer cancel()
 		return c.RemoveObject(ctx, cfg.Bucket, q.Key, minio.RemoveObjectOptions{})
 	case "get":
-		return q.restore(ctx, c, root, send)
+		return q.restore(ctx, c, root, send, result)
 	case "put":
 		if client == nil {
 			settings := torrent.NewDefaultClientConfig()
@@ -181,19 +184,20 @@ func (q Task) upload(ctx context.Context, c *minio.Core, client *torrent.Client,
 				return errPath
 			}
 		}
-		key := q.Prefix + strings.Join(path, "/")
+		name := strings.Join(path, "/")
+		key := q.Prefix + name
 		if cfg.Encrypt {
-			key += suffix
+			key = fmt.Sprintf("%s%08d%s", q.Prefix, len(files)+1, suffix)
 		}
-		if len(key) > 1024 || seen[key] || f.Length() < 0 || f.Length() > 5<<40 {
+		if len(key) > 1024 || len(name) > nameBytes || seen[name] || f.Length() < 0 || f.Length() > 5<<40 {
 			return errPath
 		}
-		seen[key] = true
+		seen[name] = true
 		local := path
 		if len(local) > 1 {
 			local = local[1:]
 		}
-		files = append(files, entry{key, filepath.Join(local...), f.Offset(), f.Length()})
+		files = append(files, entry{key, filepath.Join(local...), name, f.Offset(), f.Length()})
 		total += f.Length()
 	}
 	if len(files) == 0 || q.Completed < 0 || q.Completed > len(files) {
@@ -243,7 +247,7 @@ func (q Task) upload(ctx context.Context, c *minio.Core, client *torrent.Client,
 		err := q.mirrorFile(mirror, f, src, func(body io.Reader) error {
 			size := f.size
 			if cfg.Encrypt {
-				body, size, e = encrypt(body, size, cfg.Password)
+				body, size, e = encrypt(body, size, cfg.Password, f.name)
 				if e != nil {
 					return e
 				}
@@ -339,7 +343,47 @@ func (m *meter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (q Task) restore(ctx context.Context, c *minio.Core, root string, send emit) error {
+// Do not send decrypted filenames or user search terms to the bucket.
+// Use at most two concurrent Argon2id operations, even for large listings.
+func (q Task) resolveNames(ctx context.Context, c *minio.Core, entries []Event) {
+	if q.Config.Password == "" {
+		return
+	}
+	var group sync.WaitGroup
+	work := make(chan Event)
+	for range 2 {
+		group.Go(func() {
+			for entry := range work {
+				if ctx.Err() != nil {
+					continue
+				}
+				key := entry["key"].(string)
+				var opts minio.GetObjectOptions
+				if opts.SetRange(0, firstPackage-1) != nil {
+					continue
+				}
+				obj, _, _, err := c.GetObject(ctx, q.Config.Bucket, key, opts)
+				if err != nil {
+					continue
+				}
+				_, name, err := decrypt(io.LimitReader(obj, firstPackage), q.Config.Password)
+				obj.Close()
+				if err == nil {
+					entry["name"] = name
+				}
+			}
+		})
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry["key"].(string), suffix) {
+			work <- entry
+		}
+	}
+	close(work)
+	group.Wait()
+}
+
+func (q Task) restore(ctx context.Context, c *minio.Core, root string, send emit, result Event) error {
 	// S3 keys are untrusted. Only the UI can allocate an output directory.
 	if !strings.HasPrefix(q.Output, ".rottent-") || strings.ContainsAny(q.Output, "/\\:") || !filepath.IsLocal(q.Output) {
 		return errDisk
@@ -357,7 +401,9 @@ func (q Task) restore(ctx context.Context, c *minio.Core, root string, send emit
 	var body io.Reader = io.TeeReader(obj, counter)
 	sealed := strings.HasSuffix(q.Key, suffix)
 	if sealed {
-		body, err = decrypt(body, q.Config.Password)
+		var name string
+		body, name, err = decrypt(body, q.Config.Password)
+		result["name"] = name
 		if err != nil {
 			return errKey
 		}
