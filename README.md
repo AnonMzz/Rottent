@@ -105,7 +105,7 @@ La courbe retrace le débit reçu récemment. Le temps restant est une estimatio
 
 Le pays et l’opérateur sont estimés localement à partir des bases IPv4 [user-country et origin-asn de sapics](https://github.com/sapics/ip-location-db) sous [licence PDDL 1.0](https://opendatacommons.org/licenses/pddl/1-0/). Ils décrivent le réseau de l’adresse visible, qui peut appartenir à un hébergeur ou à un VPN. Il n’y a aucun appel à un service de géolocalisation lors des transferts. Les relevés de pairs restent en mémoire.
 
-Moka suit le pointeur des yeux et de la tête, y compris dans le bandeau des transferts. Survole-le au repos pour le voir essayer d’attraper le curseur. Clique sur lui pour qu’il te salue. Après quelques secondes sans mouvement, il peut s’assoupir.
+Moka baisse ses lunettes au survol. Au repos, il essaie d’attraper le curseur avec sa patte. Clique sur lui pour qu’il te salue. Après quelques secondes sans mouvement, il peut s’assoupir.
 
 ## Portée du VPN
 
