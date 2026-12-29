@@ -291,8 +291,6 @@ pub struct Library {
     pub direct: bool,
     #[serde(default)]
     pub limits: crate::limits::Settings,
-    #[serde(default)]
-    pub updates: crate::update::Settings,
     pub items: Vec<Item>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     destination: Option<PathBuf>,
@@ -387,10 +385,6 @@ impl Store {
             },
             library,
         ))
-    }
-
-    pub(crate) fn state_dir(&self) -> &std::path::Path {
-        &self.folder
     }
 
     pub fn save(&self, library: &Library) -> Result<()> {

@@ -77,11 +77,6 @@ bindings! {
     video_set_format_callbacks:fn(Ptr,Setup,Close),
 }
 
-pub fn check_runtime() -> Result<()> {
-    let _api = Api::load()?;
-    Ok(())
-}
-
 struct Input {
     source: SharedSource,
     size: u64,

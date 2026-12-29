@@ -31,7 +31,6 @@ type Task struct {
 	Download                               uint32
 	Limiter                                *rate.Limiter `json:"-"`
 	Reads                                  <-chan int64  `json:"-"`
-	Current, Cached                        string
 	Mirror                                 string
 	Volume                                 uint
 	Config                                 Config
@@ -54,7 +53,7 @@ var (
 type Dialer func(context.Context, string, string) (net.Conn, error)
 
 // Uploads and video ranges use the direct S3 route. Browsing, restores,
-// updates and the torrent client use the selected session network.
+// and the torrent client use the selected session network.
 func (q Task) Transport(session, direct Dialer) *http.Transport {
 	dial := session
 	if q.Action == "put" || q.Action == "video" {
@@ -78,7 +77,7 @@ func Run(ctx context.Context, task Task, client *torrent.Client, transport *http
 			result["reason"], result["error"] = "disk_full", err.Error()
 		case errDisk:
 			result["reason"], result["error"] = "write", err.Error()
-		case errUpdate, errArchive, errResume, errKey, errPiece, errPath, errTorrent:
+		case errResume, errKey, errPiece, errPath, errTorrent:
 			result["error"] = err.Error()
 		default:
 			switch minio.ToErrorResponse(err).Code {
@@ -97,12 +96,6 @@ func Run(ctx context.Context, task Task, client *torrent.Client, transport *http
 }
 
 func (q Task) run(ctx context.Context, client *torrent.Client, transport *http.Transport, root string, send emit, result Event) error {
-	if q.Action == "update" {
-		transport.ResponseHeaderTimeout = 30 * time.Second
-		transport.TLSHandshakeTimeout = 20 * time.Second
-		defer transport.CloseIdleConnections()
-		return q.update(ctx, transport, root, send, result)
-	}
 	cfg := q.Config
 	u, e := url.Parse(cfg.Endpoint)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || cfg.Access == "" || cfg.Secret == "" || cfg.Bucket == "" || cfg.Region == "" {

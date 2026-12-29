@@ -17,7 +17,6 @@ mod rates;
 mod reconnect;
 mod search;
 mod ui;
-mod update;
 mod vpn;
 
 use engine::Engine;
@@ -75,7 +74,6 @@ enum Filter {
 enum Panel {
     Removal,
     Transfers,
-    Updates,
     Storage,
     Indexer(Option<usize>),
     Destination,
@@ -92,10 +90,6 @@ enum Act {
     PeerUpload,
     Video(player::Control),
     PlayLocal(usize, usize),
-    AutoUpdate,
-    InstallOnQuit,
-    CheckUpdate,
-    RevealUpdate,
     Place(cloud::Placement),
     Cloud(cloud::Action),
     Show(Panel),
@@ -149,7 +143,6 @@ struct Desk {
     engine: Option<Engine>,
     connector: Box<Connector>,
     direct_connector: Box<dyn FnMut(Vec<PathBuf>) -> anyhow::Result<Engine>>,
-    updates: update::Updates,
     transfer_form: Option<limits::Form>,
     reconnect: Option<Reconnect>,
     cat: Entity<Moka>,
@@ -238,7 +231,6 @@ impl Desk {
             engine: None,
             connector: Box::new(connect),
             direct_connector: Box::new(Engine::direct),
-            updates: update::Updates::default(),
             transfer_form: None,
             reconnect: None,
             cat,
@@ -264,7 +256,6 @@ impl Desk {
         {
             desk.message = Some(e.to_string());
         }
-        desk.previous_update();
         desk.refresh(None, cx);
         desk
     }
@@ -498,10 +489,15 @@ impl Desk {
         cx.notify();
     }
 
+    fn shutdown(&mut self) {
+        self.reconnect = None;
+        self.engine.take();
+        self.save();
+    }
+
     fn clear_engine(&mut self) {
         self.interrupt_removal();
         self.drive.disconnect();
-        self.updates.disconnect();
         self.catalog.posters.cancel();
         for job in &mut self.catalog.jobs {
             job.reply = None;
@@ -551,11 +547,6 @@ impl Desk {
             cx.notify()
         }
 
-        let pending = self.updates.busy();
-        self.schedule_update(now);
-        if !pending && self.updates.busy() {
-            cx.notify();
-        }
         let Some(engine) = self.engine.as_ref() else {
             // Only the UI poller starts retries. Cancelling leaves no timer task
             // behind that could reconnect a disconnected or replaced profile.
@@ -606,10 +597,6 @@ impl Desk {
             }
             redraw = true;
             match event {
-                Event::Cloud {
-                    request: update::REQUEST,
-                    reply,
-                } => self.update_event(reply),
                 Event::Cloud { request, reply } => {
                     reaction = self.removal_cloud_event(request, reply, cx).or(reaction);
                 }
@@ -903,28 +890,6 @@ impl Desk {
             Act::PeerUpload => {
                 if let Some(form) = &mut self.transfer_form {
                     form.no_upload = !form.no_upload;
-                }
-            }
-            Act::AutoUpdate => {
-                self.library.updates.automatic = !self.library.updates.automatic;
-                self.save();
-                self.schedule_update(Instant::now());
-            }
-            Act::InstallOnQuit => {
-                self.library.updates.install_on_quit = !self.library.updates.install_on_quit;
-                self.save();
-            }
-            Act::CheckUpdate => {
-                self.library.updates.allow_retry();
-                self.check_update(Instant::now());
-            }
-            Act::RevealUpdate => {
-                if let Some((_, path)) = self.update_archive().filter(|(_, p)| p.is_file()) {
-                    cx.reveal_path(path);
-                } else {
-                    self.library.updates.clear_archive();
-                    self.save();
-                    self.updates.status = "Archive déplacée. Relance la vérification.".into();
                 }
             }
             Act::Place(mode) => {
@@ -1312,19 +1277,6 @@ fn main() -> anyhow::Result<()> {
             std::env::set_var("VLC_PLUGIN_PATH", root.join("plugins"));
         }
     }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|s| s == "--update-check")
-    {
-        // Do not open the library, resume transfers, or show a window.
-        player::check_runtime()?;
-        Application::new().with_assets(Art).run(|cx| {
-            gpui_component::init(cx);
-            println!("Rottent {}", env!("CARGO_PKG_VERSION"));
-            cx.quit();
-        });
-        return Ok(());
-    }
     let home = std::env::home_dir().expect("Dossier personnel introuvable");
     let (store, mut library) = Store::open(&home)?;
     // Offline upgrades use the same exclusive lock and journal as normal startup.
@@ -1436,6 +1388,30 @@ mod tests {
     };
     use gpui::{Modifiers, TestAppContext, VisualTestContext, prelude::*};
     use std::sync::mpsc;
+
+    #[gpui::test]
+    fn idle_session_sends_no_background_requests(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let (mut store, library) = Store::open(home.path()).unwrap();
+        store.prepare_session(&library).unwrap();
+        cx.update(gpui_component::init);
+        cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut desk = Desk::new(store, library, window, cx);
+                let (commands, rx) = mpsc::channel();
+                let (_tx, events) = mpsc::channel();
+                desk.engine = Some(Engine::mock(commands, events, true));
+                let now = std::time::Instant::now();
+                desk.poll_at(now, cx);
+                desk.poll_at(now + std::time::Duration::from_secs(86400), cx);
+                desk.shutdown();
+                assert!(matches!(rx.try_recv(), Ok(Command::Quit)));
+                assert!(rx.try_recv().is_err());
+                desk
+            });
+            Root::new(view, window, cx)
+        });
+    }
 
     #[gpui::test]
     fn disk_full_message_survives_dismissal_until_resume(cx: &mut TestAppContext) {

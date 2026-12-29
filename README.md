@@ -8,21 +8,16 @@ Télécharge l’archive de ta plateforme depuis [les releases publiques de Rott
 
 | Plateforme | Archive | Démarrage |
 | --- | --- | --- |
-| macOS sur puce Apple | `Rottent-…-macOS-arm64.zip` | Décompresse puis ouvre `Rottent.app`. La signature est locale, sans notarisation. |
-| Windows 10 ou 11 x64 | `Rottent-…-Windows-x64.zip` | Extrais tout le dossier et lance `Rottent.exe`. Garde `RottentSession.exe`, `RottentUpdater.exe` et le dossier `VideoLAN` à côté de `Rottent.exe`. Les exécutables ne sont pas signés. |
+| macOS sur puce Apple | `Rottent-…-manual-macOS-arm64.zip` | Décompresse puis ouvre `Rottent.app`. La signature est locale, sans notarisation. |
+| Windows 10 ou 11 x64 | `Rottent-…-manual-Windows-x64.zip` | Extrais tout le dossier et lance `Rottent.exe`. Garde `RottentSession.exe` et le dossier `VideoLAN` à côté de `Rottent.exe`. Les exécutables ne sont pas signés. |
 
 Sur Windows, le moteur OpenVPN fonctionne dans le processus auxiliaire sans pilote réseau ni privilèges administrateur. Si tu actives le VPN, choisis un profil TUN IPv4 avec certificats intégrés, chiffrement AEAD et un bloc `tls-crypt`, `tls-crypt-v2` ou `tls-auth`. Les profils anciens, notamment CBC, et certaines directives avancées sont incompatibles. Les raccourcis utilisent Ctrl sous Windows et ⌘ sur Mac.
 
-## Mises à jour
+## Passer à une nouvelle version
 
-**Depuis la v0.4.5 ou une version antérieure**, installe la [dernière version](https://github.com/AnonMzz/Rottent/releases/latest) une première fois à la main. Quitte Rottent et remplace le dossier Windows complet ou l’application Mac. Choisis un emplacement où ton compte peut écrire.
+Depuis la v0.4.8, l’installation est manuelle. Rottent ne recherche plus de version sur GitHub et ne lance aucun installateur à la fermeture. Les anciennes archives déjà téléchargées restent sur le disque.
 
-À partir de la v0.4.7, les deux options de **Mises à jour** sont activées par défaut pour les nouvelles installations. Rottent conserve les réglages déjà enregistrés. Si tu utilises la v0.4.6, active **Téléchargement automatique** une fois pour recevoir cette version et les suivantes.
-
-- **Téléchargement automatique** vérifie la [dernière version stable sur GitHub](https://github.com/AnonMzz/Rottent/releases/latest) dès que la session réseau est prête, puis toutes les 24 h. Rottent télécharge la nouvelle version en arrière-plan si une mise à jour est disponible. **Vérifier et télécharger** lance une recherche ponctuelle.
-- **Installer à la fermeture** lance l’installation du ZIP vérifié quand tu quittes normalement Rottent. L’installateur attend la fin du processus, vérifie à nouveau le SHA-256 du ZIP et prépare les fichiers sur le disque de l’application. Un test de démarrage vérifie la version et charge les composants graphiques et vidéo sans ouvrir de fenêtre ni relancer les transferts. Rottent reste fermé. Si tu désactives cette option, tu peux récupérer le ZIP dans **Terminés** et l’installer à la main.
-
-Si le remplacement ou le test de démarrage échoue, l’installateur tente de restaurer la version précédente. Au lancement suivant, Rottent indique le résultat et évite de réinstaller en boucle la même version. Corrige le problème puis clique sur **Vérifier et télécharger** pour réessayer. Garde assez de place pour le ZIP et une copie de l’application. L’installateur ne demande pas les droits administrateur. Les réglages, les téléchargements et les autres fichiers du dossier portable restent en place.
+Quitte Rottent avant d’installer la nouvelle version. Si une ancienne version affiche une installation en attente, désactive d’abord **Installer à la fermeture**. Sur Mac, remplace `Rottent.app`. Sur Windows, extrais le ZIP dans un nouveau dossier et lance le nouveau `Rottent.exe`. Avec le même compte utilisateur, Rottent retrouve la bibliothèque, les réglages et les transferts.
 
 ## Démarrer
 
@@ -212,11 +207,11 @@ Le workflow [Release](.github/workflows/release.yml) compile les deux plateforme
 
 ```sh
 git push origin main
-git tag v0.4.6
-git push origin v0.4.6
+git tag v0.4.9
+git push origin v0.4.9
 ```
 
-Un tag comme `v0.4.6-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
+Un tag comme `v0.4.9-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
 
 ## Construire et vérifier
 

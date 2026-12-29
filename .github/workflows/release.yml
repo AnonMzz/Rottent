@@ -65,12 +65,12 @@ jobs:
           rustup target add aarch64-unknown-linux-musl
           scripts/package.sh
           codesign --verify --deep --strict dist/Rottent.app
-          ditto -c -k --keepParent dist/Rottent.app "dist/Rottent-$VERSION-macOS-arm64.zip"
-      - name: Test installation and rollback from the ZIP
+          ditto -c -k --keepParent dist/Rottent.app "dist/Rottent-$VERSION-manual-macOS-arm64.zip"
+      - name: Check portable ZIP and open a legacy library
         env:
           VERSION: ${{ steps.version.outputs.version }}
           PLATFORM: ${{ runner.os == 'Windows' && 'Windows-x64' || 'macOS-arm64' }}
-        run: python3 tests/update.py "dist/Rottent-${{ env.VERSION }}-${{ env.PLATFORM }}.zip"
+        run: python3 tests/portable.py "dist/Rottent-${{ env.VERSION }}-manual-${{ env.PLATFORM }}.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rottent-${{ matrix.os }}
@@ -100,19 +100,17 @@ jobs:
           PRERELEASE: ${{ needs.desktop.outputs.prerelease }}
         run: |
           set -euo pipefail
-          mac="Rottent-$VERSION-macOS-arm64.zip"
-          win="Rottent-$VERSION-Windows-x64.zip"
+          mac="Rottent-$VERSION-manual-macOS-arm64.zip"
+          win="Rottent-$VERSION-manual-Windows-x64.zip"
           unzip -tq "$mac"
           unzip -tq "$win"
           unzip -Z1 "$mac" | grep -Fx Rottent.app/Contents/MacOS/Rottent
           unzip -Z1 "$mac" | grep -Fx Rottent.app/Contents/Resources/Session/RottentDirect
           unzip -Z1 "$win" | grep -Fx Rottent/Rottent.exe
           unzip -Z1 "$win" | grep -Fx Rottent/RottentSession.exe
-          unzip -Z1 "$mac" | grep -Fx Rottent.app/Contents/Resources/Session/RottentUpdater
-          unzip -Z1 "$win" | grep -Fx Rottent/RottentUpdater.exe
           sha256sum "$mac" "$win" > SHA256SUMS.txt
           flags=()
           if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Rottent $VERSION" "${flags[@]}" \
-            --notes 'macOS Apple Silicon et Windows x64. Extraire entièrement le ZIP avant ouverture. Sous Windows, conserver les trois exécutables et le dossier VideoLAN ensemble. Aucun Docker, WSL ou pilote VPN à installer. VPN facultatif avec coupe-circuit BitTorrent en mode VPN. Pour activer le VPN sous Windows, utiliser un profil TUN IPv4 AEAD avec tls-auth, tls-crypt ou tls-crypt-v2. Binaires Windows non signés et application macOS signée localement, sans notarisation.' \
+            --notes 'macOS Apple Silicon et Windows x64. Extraire entièrement le ZIP avant ouverture. Sous Windows, conserver les deux exécutables et le dossier VideoLAN ensemble. Aucun Docker, WSL ou pilote VPN à installer. VPN facultatif avec coupe-circuit BitTorrent en mode VPN. Pour activer le VPN sous Windows, utiliser un profil TUN IPv4 AEAD avec tls-auth, tls-crypt ou tls-crypt-v2. Binaires Windows non signés et application macOS signée localement, sans notarisation.' \
             "$mac" "$win" SHA256SUMS.txt

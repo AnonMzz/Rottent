@@ -14,8 +14,5 @@ codesign --force --sign - --entitlements native/session.entitlements "$dest/$nam
     cd native/windows
     CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly -tags=disable_libutp,nosqlite \
         -trimpath -ldflags '-s -w' -o "$dest/RottentDirect" .
-    CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -mod=readonly \
-        -trimpath -ldflags '-s -w' -o "$dest/RottentUpdater" ./cmd/updater
 )
 codesign --force --sign - "$dest/RottentDirect"
-codesign --force --sign - "$dest/RottentUpdater"

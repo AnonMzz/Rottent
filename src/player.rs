@@ -12,7 +12,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-pub use vlc::check_runtime;
 use zeroize::Zeroizing;
 
 pub fn runtime() -> Result<std::path::PathBuf> {

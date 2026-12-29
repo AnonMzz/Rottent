@@ -16,7 +16,6 @@ try {
     go mod verify
     go test -mod=readonly '-tags=disable_libutp,nosqlite' ./...
     go build -mod=readonly '-tags=disable_libutp,nosqlite' -trimpath -ldflags '-s -w' -o "$root/RottentSession.exe" .
-    go build -mod=readonly -trimpath -ldflags '-s -w -H=windowsgui' -o "$root/RottentUpdater.exe" ./cmd/updater
 } finally {
     Pop-Location
 }
@@ -24,4 +23,13 @@ $probe = 'invalid' | & "$root/RottentSession.exe" $root 192.0.2.1 1194 udp | Con
 if ($probe.event -ne 'fatal' -or $probe.reason -ne 'profile') { throw 'Invalid session response' }
 & "$PSScriptRoot/videolan/windows.ps1" -Destination "$root/VideoLAN"
 Copy-Item README.md "$root/README.md" -Force
-Compress-Archive -Path $root -DestinationPath "dist/Rottent-$version-Windows-x64.zip" -Force
+# Stage only release files, even if dist/Rottent contains a previous build.
+$stage = Join-Path (Get-Location) "target/package-$([guid]::NewGuid())"
+$portable = Join-Path $stage 'Rottent'
+try {
+    New-Item $portable -ItemType Directory -Force | Out-Null
+    Copy-Item "$root/Rottent.exe", "$root/RottentSession.exe", "$root/README.md", "$root/VideoLAN" -Destination $portable -Recurse
+    Compress-Archive -Path $portable -DestinationPath "dist/Rottent-$version-manual-Windows-x64.zip" -Force
+} finally {
+    if (Test-Path $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
+}

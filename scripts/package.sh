@@ -13,7 +13,7 @@ stage=$(mktemp -d "$PWD/target/build-macos.XXXXXX")
 bundle="$stage/Rottent.app"
 mkdir -p "$bundle/Contents/"{MacOS,Resources} target/Rottent.iconset
 mkdir -p "$bundle/Contents/Resources/Session"
-cp target/native/{Image,guest.gz,RottentSession,RottentDirect,RottentUpdater} "$bundle/Contents/Resources/Session/"
+cp target/native/{Image,guest.gz,RottentSession,RottentDirect} "$bundle/Contents/Resources/Session/"
 cp "target/$mode/rottent" "$bundle/Contents/MacOS/Rottent"
 for size in 16 32 128 256 512; do
     for scale in 1 2; do

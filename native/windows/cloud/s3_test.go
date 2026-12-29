@@ -54,7 +54,7 @@ func TestS3Routes(t *testing.T) {
 	fail := func(err error) Dialer {
 		return func(context.Context, string, string) (net.Conn, error) { return nil, err }
 	}
-	for action, want := range map[string]error{"put": direct, "get": vpn, "video": direct, "list": vpn, "delete": vpn, "update": vpn} {
+	for action, want := range map[string]error{"put": direct, "get": vpn, "video": direct, "list": vpn, "delete": vpn} {
 		tr := Task{Action: action}.Transport(fail(vpn), fail(direct))
 		if _, err := tr.DialContext(t.Context(), "tcp", "example.test:443"); err != want {
 			t.Errorf("%s used %v, want %v", action, err, want)
