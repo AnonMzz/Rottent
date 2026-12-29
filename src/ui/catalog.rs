@@ -33,7 +33,7 @@ impl Desk {
             .child(Input::new(&form.endpoint).mask_toggle().tab_index(2))
             .when(torznab, |d| d.child(Input::new(&form.key).mask_toggle().tab_index(3)))
             .child(col().gap(px(5.))
-                .child(text("Localhost et IP privées en direct. HTTPS via le VPN pour les autres sources.", 13., SUB))
+                .child(text(if self.library.direct { "Les sources distantes utilisent ta connexion directe en HTTPS." } else { "Localhost et IP privées en direct. HTTPS via le VPN pour les autres sources." }, 13., SUB))
                 .child(text("URL et clé enregistrées en clair sur cet appareil.", 12.5, SUB)))
             .child(row().gap(px(10.))
                 .when(editing, |r| r.child(button(cx, "delete-source", Act::DeleteSource)
@@ -65,7 +65,13 @@ impl Desk {
             );
         for (i, source) in c.sources.iter().enumerate() {
             let selected = c.selected == Some(i);
-            let mode = if source.local() { "Local" } else { "VPN" };
+            let mode = if source.local() {
+                "Local"
+            } else if self.library.direct {
+                "Direct"
+            } else {
+                "VPN"
+            };
             sources = sources.child(
                 row()
                     .h(px(57.))

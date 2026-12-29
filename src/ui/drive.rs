@@ -165,7 +165,7 @@ impl Desk {
                         )),
                 )
                 .child(text(
-                    "Envoi S3 hors VPN intégré. Le fournisseur voit ton IP de sortie.",
+                    "Envoi S3 en HTTPS direct. Le fournisseur voit ton IP de sortie.",
                     13.,
                     SUB,
                 )),
@@ -221,7 +221,7 @@ impl Desk {
         side = side
             .child(col().mx(px(16.)).mt(px(12.)).rounded(px(14.)).p(px(10.)).gap(px(4.)).bg(rgba(0xffffffc0))
                 .child(switch(cx,"online-art","Bannières",A::Covers,!f.offline_art).justify_start())
-                .child(text("Titres recherchés sur Cinemeta via le VPN, même après déchiffrement. Images de MetaHub.",12.,SUB).px(px(8.)).pb(px(5.))))
+                .child(text("Titres recherchés sur Cinemeta, même après déchiffrement. Images de MetaHub.",12.,SUB).px(px(8.)).pb(px(5.))))
             .child(div().flex_1())
             .child(col().items_center().mb(px(24.)).child(moka::view(&self.cat, 0.4)));
         let mut content = col().gap(px(16.)).flex_none().child(
@@ -559,7 +559,11 @@ impl Desk {
                     .child(vpn),
             )
             .when(!online, |d| {
-                d.child(text("Connecte le VPN pour parcourir ce bucket.", 14., DEEP))
+                d.child(text(
+                    "Connexion requise pour parcourir ce bucket.",
+                    14.,
+                    DEEP,
+                ))
             })
             .when(!drive.status.is_empty() && !listing, |d| {
                 d.child(

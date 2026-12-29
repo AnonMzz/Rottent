@@ -97,11 +97,7 @@ mod tests {
                             commands: rx,
                         })
                         .unwrap();
-                    Engine {
-                        commands,
-                        events,
-                        ready: false,
-                    }
+                    Engine::mock(commands, events, false)
                 });
                 let first = sessions.try_recv().unwrap();
                 first.events.send(Event::Ready).unwrap();
@@ -161,10 +157,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switching_requires_confirmation_and_reenabling_vpn_stops_direct(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut library) = Store::open(home.path()).unwrap();
+        assert!(!library.direct);
+        library.items.push(item(1));
+        cx.update(gpui_component::init);
+        cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut d = Desk::with_connector(store, library, window, cx, |_, _, _| {
+                    panic!("no profile")
+                });
+                let (opened, sessions) = mpsc::channel();
+                d.direct_connector = Box::new(move |roots| {
+                    assert!(roots[0].is_dir());
+                    let (commands, rx) = mpsc::channel();
+                    let (tx, events) = mpsc::channel();
+                    opened
+                        .send(Session {
+                            events: tx,
+                            commands: rx,
+                        })
+                        .unwrap();
+                    Ok(Engine::mock(commands, events, false))
+                });
+                d.act(Act::Show(Panel::Vpn), window, cx);
+                d.act(Act::Show(Panel::ConfirmDirect), window, cx);
+                d.act(Act::Show(Panel::Vpn), window, cx);
+                d.act(Act::ConfirmDirect, window, cx);
+                assert!(!d.library.direct && d.engine.is_none() && sessions.try_recv().is_err());
+                d.act(Act::Show(Panel::ConfirmDirect), window, cx);
+                d.act(Act::ConfirmDirect, window, cx);
+                assert!(d.library.direct && !d.online());
+                let direct = sessions.try_recv().unwrap();
+                direct.starts(&[]);
+                direct.events.send(Event::Ready).unwrap();
+                d.poll(cx);
+                direct.starts(&[&d.library.items[0].id]);
+                d.act(Act::Show(Panel::Vpn), window, cx);
+                d.act(Act::EnableVpn, window, cx);
+                assert!(matches!(direct.commands.try_recv(), Ok(Command::Quit)));
+                assert!(!d.library.direct && !d.session_pending_or_connected());
+                assert!(d.panel == Some(Panel::Vpn));
+                d.poll_at(Instant::now() + Duration::from_secs(60), cx);
+                assert!(sessions.try_recv().is_err());
+                d
+            });
+            Root::new(view, window, cx)
+        });
+    }
+
+    #[gpui::test]
     fn reconnects_with_backoff_and_resumes_current_queue_once(cx: &mut TestAppContext) {
         downloading(cx, |d, window, cx, first, sessions| {
             d.insert(item(2)).unwrap();
             d.insert(item(3)).unwrap();
+            d.direct_connector = Box::new(|_| panic!("unexpected direct fallback"));
             first.fail("disconnected");
             let mut now = Instant::now();
             d.poll_at(now, cx);

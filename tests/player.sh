@@ -6,8 +6,10 @@ dest=target/native/tracks
 mkdir -p "$dest"
 printf '1\n00:00:00,000 --> 00:01:00,000\nSous-titres français\n' >"$dest/fr.srt"
 printf '1\n00:00:00,000 --> 00:01:00,000\nEnglish subtitles\n' >"$dest/en.srt"
+# At 256 px wide this aspect ratio would round to an odd thumbnail
+# height. Keep a black lower edge to catch chroma padding in the preview.
 "${FFMPEG:-ffmpeg}" -nostdin -loglevel error -y \
-  -f lavfi -i "testsrc2=size=1280x720:rate=24:duration=60,drawbox=y=576:h=144:w=iw:c=black:t=fill" \
+  -f lavfi -i "testsrc2=size=1280x544:rate=24:duration=60,drawbox=y=432:h=112:w=iw:c=black:t=fill" \
   -f lavfi -i "anullsrc=r=48000:cl=stereo:d=60" \
   -i "$dest/fr.srt" -i "$dest/en.srt" -map 0:v -map 1:a -map 1:a -map 2:s -map 3:s \
   -metadata:s:a:0 language=fra -metadata:s:a:0 title="Français" \

@@ -63,7 +63,10 @@ impl Desk {
             .as_ref()
             .filter(|c| c.bucket == t.bucket && c.endpoint == t.endpoint)
             .context("Relie le bucket d’origine pour supprimer cette copie.")?;
-        ensure!(self.online(), "Connecte le VPN pour supprimer la copie S3.");
+        ensure!(
+            self.online(),
+            "Connexion requise pour supprimer la copie S3."
+        );
         ensure!(!self.drive.busy(), "Attends la fin de l’opération S3.");
         ensure!(
             !self
@@ -310,11 +313,7 @@ mod tests {
             let view =
                 cx.new(|cx| {
                     let mut d = Desk::new(store, library, w, cx);
-                    d.engine = Some(Engine {
-                        commands,
-                        events,
-                        ready: true,
-                    });
+                    d.engine = Some(Engine::mock(commands, events, true));
                     d.drive.config=Some(serde_json::from_value(json!({
                     "endpoint":"https://demo.example.test","bucket":"fixture","region":"auto",
                     "access":"test","secret":"test","password":"secret","encrypt":true
@@ -418,11 +417,7 @@ mod tests {
         cx.add_window_view(|w, cx| {
             let view = cx.new(|cx| {
                 let mut d = Desk::new(store, library, w, cx);
-                d.engine = Some(Engine {
-                    commands,
-                    events,
-                    ready: true,
-                });
+                d.engine = Some(Engine::mock(commands, events, true));
                 d.drive.config = Some(
                     serde_json::from_value(json!({
                         "endpoint":"https://demo.example.test","bucket":"fixture","region":"auto",

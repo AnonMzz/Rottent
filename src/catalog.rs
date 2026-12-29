@@ -339,7 +339,7 @@ mod tests {
         cx.add_window_view(|window,cx| {
             let view = cx.new(|cx| {
                 let mut d = Desk::new(store, library, window, cx);
-                d.engine = Some(Engine { commands, events, ready:true });
+                d.engine = Some(Engine::mock(commands, events, true));
                 d.act(Act::Explore,window,cx);
                 let next_request = |path: &str, download| {
                     let Command::Fetch {request, url, torrent} = requests.recv_timeout(Duration::from_secs(2)).unwrap() else { panic!("expected fetch") };

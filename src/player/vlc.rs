@@ -169,6 +169,9 @@ fn output_size(chroma: &[u8], width: u32, height: u32, preview: bool) -> (u32, u
         .max(1)
         .next_multiple_of(8);
     let h = ((height as f64 * scale).round() as u32).max(1);
+    // With 4:2:0 surfaces VLC can leave an incomplete chroma row at the
+    // bottom of an odd-height thumbnail. Scale to whole chroma samples.
+    let h = if preview { h.max(2) & !1 } else { h };
     (w, h)
 }
 
@@ -179,6 +182,12 @@ fn opaque_surfaces_blend_after_conversion_and_previews_stay_small() {
         assert!(w * h > 3840 * 2160 && w % 8 == 0);
         assert_eq!(output_size(format, 3840, 2160, true), (256, 144));
         assert_eq!(output_size(format, 7680, 4320, false), (1920, 1080));
+    }
+    // 1920 × 804 videos can have a padded 816-line decode surface.
+    // 256 × 109 left a green strip in the last rows on VideoToolbox.
+    for chroma in [b"CVPN", b"DX11", b"I420"] {
+        assert_eq!(output_size(chroma, 1920, 816, true), (256, 108));
+        assert_eq!(output_size(chroma, 1920, 804, true), (256, 106));
     }
     assert_eq!(hardware(b"CVPP"), Some("VideoToolbox"));
     assert_eq!(hardware(b"DX11"), Some("D3D11VA"));

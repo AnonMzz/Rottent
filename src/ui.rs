@@ -192,12 +192,18 @@ impl Desk {
             "Reconnexion…".into()
         } else if pending {
             "Connexion…".into()
+        } else if self.library.direct {
+            if online {
+                "Connexion directe · VPN désactivé".into()
+            } else {
+                "Connexion directe interrompue".into()
+            }
         } else if online {
-            "VPN connecté".into()
+            "VPN connecté · Coupe-circuit actif".into()
         } else if self.profile.is_some() {
             "VPN déconnecté".into()
         } else {
-            "Configurer le VPN".into()
+            "VPN ou connexion directe".into()
         };
         let badge = if pending {
             icon("loader-circle", 19., VIOLET)
@@ -207,6 +213,8 @@ impl Desk {
                     |s, t| s.with_transformation(Transformation::rotate(percentage(t))),
                 )
                 .into_any_element()
+        } else if self.library.direct {
+            icon("globe", 19., 0x965311).into_any_element()
         } else {
             icon(
                 if online { "shield" } else { "vpn" },
@@ -221,9 +229,40 @@ impl Desk {
             .rounded_full()
             .when(online, |s| s.bg(rgb(MINT)))
             .when(!online && !pending, |s| s.bg(rgb(SIDE)))
+            .when(self.library.direct && !pending, |s| s.bg(rgb(0xffefd7)))
             .hover(|s| s.bg(rgb(PALE)))
             .child(badge)
             .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+    }
+
+    fn network_selector(&self, cx: &Context<Self>) -> Div {
+        let mut choices = row().p(px(4.)).gap(px(4.)).bg(rgb(SIDE)).rounded(px(13.));
+        for (direct, id, label, glyph) in [
+            (false, "mode-vpn", "VPN", "shield"),
+            (true, "mode-direct", "Sans VPN", "globe"),
+        ] {
+            let selected = self.library.direct == direct;
+            let color = if selected { DEEP } else { SUB };
+            let action = if selected {
+                Act::Show(Panel::Vpn)
+            } else if direct {
+                Act::Show(Panel::ConfirmDirect)
+            } else {
+                Act::EnableVpn
+            };
+            choices = choices.child(
+                button(cx, id, action)
+                    .debug_selector(move || id.into())
+                    .flex_1()
+                    .h(px(36.))
+                    .gap(px(7.))
+                    .when(selected, |s| s.bg(rgb(WHITE)).shadow_xs())
+                    .when(!selected, |s| s.hover(|s| s.bg(rgb(PALE))))
+                    .child(icon(glyph, 16., color))
+                    .child(text(label, 14., color).font_weight(FontWeight::SEMIBOLD)),
+            );
+        }
+        choices
     }
 
     fn header(&self, cx: &Context<Self>) -> Div {
@@ -626,7 +665,22 @@ impl Desk {
             return self.activity.view(cx);
         }
         let active = self.library.items.iter().any(Item::active);
-        let (title, hint) = if self.reconnect.is_some() {
+        let (title, hint) = if self.library.direct
+            && !self.online()
+            && (active || self.session_pending_or_connected())
+        {
+            if self.session_pending_or_connected() {
+                (
+                    "Connexion directe…",
+                    "Les transferts reprendront dès que la connexion sera prête.",
+                )
+            } else {
+                (
+                    "Connexion interrompue",
+                    "Clique sur le globe pour relancer la connexion directe.",
+                )
+            }
+        } else if self.reconnect.is_some() {
             (
                 "VPN interrompu",
                 "Les transferts reprendront automatiquement dès que le tunnel sera prêt.",
@@ -639,7 +693,7 @@ impl Desk {
         } else if active && !self.online() {
             (
                 "En attente du VPN",
-                "Connecte le VPN pour lancer les transferts.",
+                "Clique sur le bouclier pour choisir le VPN ou la connexion directe.",
             )
         } else if self
             .library
@@ -781,7 +835,15 @@ impl Desk {
             Panel::Indexer(None) => ("Ajouter une source", "globe"),
             Panel::Indexer(Some(_)) => ("Modifier la source", "settings-2"),
             Panel::Add => ("Ajouter un torrent", "magnet"),
-            Panel::Vpn => ("Connexion OpenVPN", "shield"),
+            Panel::Vpn => (
+                "Connexion réseau",
+                if self.library.direct {
+                    "globe"
+                } else {
+                    "shield"
+                },
+            ),
+            Panel::ConfirmDirect => ("Utiliser la connexion directe ?", "globe"),
         };
         let mut card = col()
             .occlude()
@@ -831,8 +893,8 @@ impl Desk {
                         .child(row().w(px(34.)).h(px(20.)).px(px(3.)).rounded_full()
                             .bg(rgb(if on {VIOLET}else{0xb3afc9})).when(on,|r|r.justify_end())
                             .child(div().size(px(14.)).rounded_full().bg(rgb(WHITE)))))
-                    .child(text("À la connexion au VPN puis toutes les 24 h, Rottent vérifie GitHub et télécharge la dernière version stable dans « Terminés ». Le ZIP est vérifié par SHA-256. Tu choisis quand l’installer.",13.,SUB))
-                    .when(!self.online(),|d|d.child(text("Connecte le VPN pour accéder à GitHub.",13.,DEEP)))
+                    .child(text("À la connexion puis toutes les 24 h, Rottent vérifie GitHub et télécharge la dernière version stable dans « Terminés ». Le ZIP est vérifié par SHA-256. Tu choisis quand l’installer.",13.,SUB))
+                    .when(!self.online(),|d|d.child(text("Connexion requise pour accéder à GitHub.",13.,DEEP)))
                     .when(!self.updates.status.is_empty(), |d|d.child(text(self.updates.status.clone(),14.,DEEP)))
                     .when_some(self.update_archive(),|d,(version,_)|d.child(text(format!("Extrais le ZIP {version} et quitte Rottent avant de remplacer l’application."),13.,SUB)))
                     .child(row().gap(px(8.)).justify_end()
@@ -864,7 +926,7 @@ impl Desk {
                             .child(icon("chevron-right", 17., SUB))
                             .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx)),
                     )
-                    .when(reconnect, |card| card.child(text("Le VPN se reconnectera pour appliquer le changement. Les transferts actifs reprendront automatiquement.", 13., DEEP)))
+                    .when(reconnect, |card| card.child(text("La session redémarrera pour appliquer le changement. Les transferts actifs reprendront automatiquement.", 13., DEEP)))
                     .child(row().gap(px(8.))
                         .when(root != &self.folder.default_root, |row| row.child(
                             button(cx, "reset-destination", Act::ResetDestination)
@@ -908,7 +970,11 @@ impl Desk {
                     )
                     .when(!self.online(), |d| {
                         d.child(text(
-                            "Le téléchargement attendra la connexion au VPN.",
+                            if self.library.direct {
+                                "Le téléchargement attendra la reconnexion."
+                            } else {
+                                "Choisis le VPN ou la connexion directe via le bouclier."
+                            },
                             13.,
                             SUB,
                         ))
@@ -922,8 +988,26 @@ impl Desk {
                         true,
                     )));
             }
+            Panel::ConfirmDirect => {
+                card = card
+                    .child(text("Tes transferts reprendront sans VPN ni coupe-circuit. Les pairs et les trackers verront ton adresse IP de sortie.", 15., INK))
+                    .child(text("Rottent conservera ce choix au prochain démarrage. Tu pourras réactiver le VPN depuis le globe.", 14., SUB))
+                    .child(row().justify_between()
+                        .child(pill(cx,"cancel-direct","close","Annuler",Act::Show(Panel::Vpn),false)
+                            .debug_selector(|| "cancel-direct".into()))
+                        .child(pill(cx,"confirm-direct","globe","Utiliser sans VPN",Act::ConfirmDirect,true)
+                            .debug_selector(|| "confirm-direct".into())));
+            }
+            Panel::Vpn if self.library.direct => {
+                card = card.child(self.network_selector(cx))
+                    .child(row().gap(px(9.)).child(icon("globe", 17., 0x965311))
+                        .child(text(if self.online() { "Connexion directe active" } else if self.session_pending_or_connected() { "Connexion directe en cours…" } else { "Connexion directe interrompue" },14.,INK).font_weight(FontWeight::SEMIBOLD)))
+                    .child(text("Les pairs et les trackers voient ton adresse IP de sortie. Le coupe-circuit est désactivé.", 14., SUB))
+                    .when(self.engine.is_none(), |s| s.child(pill(cx, "direct-retry", "refresh", "Réessayer maintenant", Act::RetryNow, true)));
+            }
             Panel::Vpn => {
-                card = card.child(text("Le coupe-circuit bloque BitTorrent si le VPN tombe. Les envois et la lecture vidéo S3 passent en direct par HTTPS.",14.,SUB));
+                card = card.p(px(22.)).gap(px(11.)).child(self.network_selector(cx))
+                    .child(text("Le coupe-circuit bloque BitTorrent sans tunnel VPN. Les envois et la lecture S3 passent en HTTPS direct.",14.,SUB));
                 if let Some(profile) = &self.profile {
                     let file = self
                         .library
@@ -1096,7 +1180,7 @@ impl Desk {
             }
         }
         if self.message.is_some() {
-            card = if matches!(panel, Panel::Transfers | Panel::Removal) {
+            card = if matches!(panel, Panel::Transfers | Panel::Removal | Panel::Vpn) {
                 card.child(
                     div()
                         .id("transfer-error")

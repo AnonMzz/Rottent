@@ -343,7 +343,7 @@ impl Desk {
             .engine
             .as_ref()
             .filter(|e| e.ready)
-            .context("Connecte le VPN pour accéder au bucket.")?;
+            .context("Connexion requise pour accéder au bucket.")?;
         self.drive.next += 1;
         let request = self.drive.next;
         e.commands
@@ -697,7 +697,7 @@ impl Desk {
             Action::Get(i) | Action::Delete(i) => {
                 ensure!(
                     self.online() && !self.drive.busy(),
-                    "Connecte le VPN et attends la fin de l’opération."
+                    "Vérifie ta connexion et attends la fin de l’opération."
                 );
                 let key = self
                     .drive
@@ -918,11 +918,7 @@ mod tests {
                 .unwrap();
                 assert_eq!(config.label(), "fixture");
                 d.drive.config = Some(config);
-                d.engine = Some(Engine {
-                    commands,
-                    events,
-                    ready: true,
-                });
+                d.engine = Some(Engine::mock(commands, events, true));
                 d.insert(
                     Item::from_magnet(
                         "magnet:?xt=urn:btih:1966fc4eb9eea95a466dc4d1460ceb6d0e63b2bf",
@@ -1055,11 +1051,7 @@ mod tests {
                 let (commands, rx) = mpsc::channel();
                 let (_tx, events) = mpsc::channel();
                 d.folder.prepare_session(&d.library).unwrap();
-                d.engine = Some(Engine {
-                    commands,
-                    events,
-                    ready: true,
-                });
+                d.engine = Some(Engine::mock(commands, events, true));
                 for id in 1..=2 {
                     d.insert(Item::from_magnet(&format!("magnet:?xt=urn:btih:{id:040x}")).unwrap())
                         .unwrap();

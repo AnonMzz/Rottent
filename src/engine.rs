@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command as Process, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
     time::{Duration, Instant},
@@ -31,9 +31,67 @@ pub struct Engine {
     pub commands: Sender<Command>,
     pub events: Receiver<Event>,
     pub ready: bool,
+    // Keep ownership on the UI side so enabling the kill switch can stop
+    // all direct sockets before reporting a protected session.
+    direct_child: Option<Child>,
 }
 
 impl Engine {
+    #[cfg(test)]
+    pub(crate) fn mock(commands: Sender<Command>, events: Receiver<Event>, ready: bool) -> Self {
+        Self {
+            commands,
+            events,
+            ready,
+            direct_child: None,
+        }
+    }
+
+    pub fn direct(roots: Vec<PathBuf>) -> Result<Self> {
+        ensure!(!roots.is_empty(), "Dossier de téléchargement introuvable.");
+        let executable = if cfg!(windows) {
+            "RottentSession.exe"
+        } else {
+            "RottentDirect"
+        };
+        let mut process = Process::new(runtime()?.join(executable));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            process.creation_flags(0x08000000);
+        }
+        #[cfg(not(windows))]
+        process.env_clear();
+        let mut child = process
+            .arg("--direct")
+            .args(roots)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Moteur direct introuvable. Extrais l’archive complète.")?;
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (commands, rx) = mpsc::channel();
+        let (tx, events) = mpsc::channel();
+        thread::spawn(move || {
+            let reason = exchange(
+                stdin,
+                stdout,
+                zeroize::Zeroizing::new("direct-v1\n".into()),
+                rx,
+                &tx,
+            );
+            let _ = tx.send(Event::Fatal { reason });
+        });
+        Ok(Self {
+            commands,
+            events,
+            ready: false,
+            direct_child: Some(child),
+        })
+    }
+
     pub fn connect(
         profile: std::sync::Arc<Profile>,
         login: Credentials,
@@ -70,6 +128,7 @@ impl Engine {
             commands,
             events,
             ready: false,
+            direct_child: None,
         }
     }
 }
@@ -77,6 +136,10 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Quit);
+        if let Some(mut child) = self.direct_child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -126,10 +189,27 @@ fn run(
         .stderr(Stdio::null())
         .spawn()
         .context("Impossible de démarrer la session VPN intégrée.")?;
-    let mut stdin = child.stdin.take().unwrap();
-    let stdout = child.stdout.take().unwrap();
+    let reason = exchange(
+        child.stdin.take().unwrap(),
+        child.stdout.take().unwrap(),
+        header.data,
+        rx,
+        tx,
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    anyhow::bail!(reason)
+}
+
+fn exchange(
+    mut stdin: ChildStdin,
+    stdout: ChildStdout,
+    header: zeroize::Zeroizing<String>,
+    rx: Receiver<Command>,
+    tx: &Sender<Event>,
+) -> String {
     let writer = thread::spawn(move || -> Result<()> {
-        stdin.write_all(header.data.as_bytes())?;
+        stdin.write_all(header.as_bytes())?;
         drop(header);
         let mut last = Instant::now();
         loop {
@@ -165,16 +245,13 @@ fn run(
             break;
         }
     }
-    // Stop the guest even if its control channel fails to parse.
-    let _ = child.kill();
-    let _ = child.wait();
     drop(writer);
     let fallback = if connected {
         "disconnected"
     } else {
         "unavailable"
     };
-    anyhow::bail!(failure.unwrap_or_else(|| fallback.to_owned()))
+    failure.unwrap_or_else(|| fallback.to_owned())
 }
 
 #[cfg(test)]

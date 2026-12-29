@@ -54,9 +54,9 @@ var (
 type Dialer func(context.Context, string, string) (net.Conn, error)
 
 // Uploads and video ranges use the direct S3 route. Browsing, restores,
-// updates and the torrent client stay on the private network.
-func (q Task) Transport(vpn, direct Dialer) *http.Transport {
-	dial := vpn
+// updates and the torrent client use the selected session network.
+func (q Task) Transport(session, direct Dialer) *http.Transport {
+	dial := session
 	if q.Action == "put" || q.Action == "video" {
 		dial = direct
 		if dial == nil {

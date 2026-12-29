@@ -385,7 +385,11 @@ impl Desk {
         } else if queued {
             "En file d’attente"
         } else if !active {
-            "En attente du VPN"
+            if self.library.direct {
+                "En attente de connexion"
+            } else {
+                "En attente du VPN"
+            }
         } else if let Some(t) = &item.cloud
             && let Some(p) = live
         {

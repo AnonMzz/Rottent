@@ -82,7 +82,7 @@ impl Desk {
             .engine
             .as_ref()
             .filter(|e| e.ready)
-            .context("Connecte le VPN pour vérifier les mises à jour.")?;
+            .context("Connexion requise pour vérifier les mises à jour.")?;
         let dir = self.folder.restore_dir()?;
         let cached = self
             .update_archive()
@@ -192,11 +192,7 @@ mod tests {
                 d.folder.prepare_session(&d.library).unwrap();
                 let (commands, rx) = mpsc::channel();
                 let (tx, events) = mpsc::channel();
-                d.engine = Some(Engine {
-                    commands,
-                    events,
-                    ready: true,
-                });
+                d.engine = Some(Engine::mock(commands, events, true));
                 let now = Instant::now();
                 d.poll_at(now, cx);
                 let Command::Cloud { request, task } = rx.try_recv().unwrap() else {

@@ -22,7 +22,8 @@ use zeroize::Zeroizing;
 const FILE: &str = "indexers.json";
 pub const MAX_SOURCES: usize = 8;
 const MAX_CONFIG: u64 = 512 * 1024;
-const OFFLINE: &str = "Connecte le VPN pour accéder à cette source distante.";
+const OFFLINE: &str =
+    "Connecte le VPN ou active la connexion directe pour accéder à cette source distante.";
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -274,7 +275,7 @@ impl Job {
                     .map_err(|_| anyhow::anyhow!(OFFLINE))?;
                 responses
                     .recv_timeout(Duration::from_secs(36))
-                    .context("Le VPN a été interrompu ou la source ne répond pas.")
+                    .context("La connexion a été interrompue ou la source ne répond pas.")
             };
             let _ = tx.send(execute(source, &indexer, task, remote));
         });

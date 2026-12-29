@@ -145,8 +145,10 @@ impl Desk {
             if !item.card.running && !self.drive.uploading(&item.id) {
                 continue;
             }
-            let restart =
-                cfg!(target_os = "macos") && !cloud && previous.no_upload != next.no_upload;
+            let restart = cfg!(target_os = "macos")
+                && !self.library.direct
+                && !cloud
+                && previous.no_upload != next.no_upload;
             if restart || active >= next.slots() || (cloud && uploads >= next.cloud_slots()) {
                 let id = item.id.clone();
                 item.idle();
@@ -191,7 +193,7 @@ mod tests {
                 let mut d = Desk::new(store, library, w, cx);
                 let (commands, rx) = mpsc::channel();
                 let (_tx, events) = mpsc::channel();
-                d.engine = Some(Engine { commands, events, ready: true });
+                d.engine = Some(Engine::mock(commands, events, true));
                 d.drive.config = Some(serde_json::from_value(serde_json::json!({
                     "endpoint":"https://s3.example.test","bucket":"fixture","region":"auto",
                     "access":"fixture","secret":"fixture","password":"","encrypt":false
@@ -251,7 +253,7 @@ mod tests {
                 let mut d = Desk::new(store, library, w, cx);
                 let (commands, rx) = mpsc::channel();
                 let (tx, events) = mpsc::channel();
-                d.engine = Some(Engine { commands, events, ready: false });
+                d.engine = Some(Engine::mock(commands, events, false));
                 let add = |d: &mut Desk, n: usize| {
                     let item = Item::from_magnet(&format!("magnet:?xt=urn:btih:{n:040x}")).unwrap();
                     d.insert(item).unwrap();
@@ -309,11 +311,7 @@ mod tests {
                 let mut d = Desk::new(store, library, w, cx);
                 let (commands, rx) = mpsc::channel();
                 let (_tx, events) = mpsc::channel();
-                d.engine = Some(Engine {
-                    commands,
-                    events,
-                    ready: true,
-                });
+                d.engine = Some(Engine::mock(commands, events, true));
                 d.drive.config = Some(
                     serde_json::from_value(serde_json::json!({
                         "endpoint":"https://s3.example.test","bucket":"fixture","region":"auto",

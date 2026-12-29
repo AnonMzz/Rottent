@@ -5,14 +5,17 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"rottent.local/session/cloud"
 	"time"
 )
 
-// As in worker/src/fetch.rs, the UI validates each hop. The transport must
-// never use the host dialer, DNS resolver or proxy settings.
-func (t *tunnel) fetch(c command) any {
+// The UI validates each hop. Always use the selected session's dialer.
+func fetch(c command, dial cloud.Dialer) any {
+	if dial == nil {
+		return "unavailable"
+	}
 	transport := &http.Transport{
-		DialContext:        t.DialContext,
+		DialContext:        dial,
 		DisableKeepAlives:  true,
 		DisableCompression: true,
 	}

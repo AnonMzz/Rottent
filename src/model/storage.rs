@@ -189,7 +189,7 @@ impl Store {
         self.ensure_downloads()?;
         ensure!(
             self.session_dirs.first() == Some(&self.downloads.canonicalize()?),
-            "Reconnecte le VPN avant de télécharger."
+            "Relance la connexion avant de télécharger."
         );
         Ok(tempfile::Builder::new()
             .prefix(".rottent-")
@@ -458,7 +458,7 @@ impl Store {
         } else {
             let dir = downloads.canonicalize()?;
             let index = self.session_dirs.iter().position(|v| v == &dir).context(
-                "Rebranche le disque puis reconnecte le VPN pour reprendre ce transfert.",
+                "Rebranche le disque puis relance la connexion pour reprendre ce transfert.",
             )?;
             (self.session_dirs.len() > 1).then_some(index)
         };

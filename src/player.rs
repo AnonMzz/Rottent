@@ -646,6 +646,20 @@ mod tests {
             .as_ref()
             .is_some_and(|(t, _)| *t == 17000)));
         assert!(output.lock().unwrap().status.as_ref().unwrap().time < 13000);
+        if multi {
+            // The test clips have a black lower border. Check the actual
+            // pixels from libVLC, including the last two thumbnail rows.
+            let snapshot = output.lock().unwrap();
+            let (_, preview) = snapshot.preview.as_ref().unwrap();
+            let pixels = preview.as_bytes(0).unwrap();
+            assert!(
+                pixels
+                    .rchunks_exact(4)
+                    .take(2 * 256)
+                    .all(|bgra| bgra[1] < 48),
+                "green strip at the bottom of the preview"
+            );
+        }
         eprintln!("{format} preview at 17s");
         *wanted.lock().unwrap() = Some(4000);
         assert!(wait(|s| s

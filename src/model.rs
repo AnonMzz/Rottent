@@ -286,6 +286,9 @@ pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
+    // A missing preference (including upgrades) must never bypass the VPN.
+    #[serde(default)]
+    pub direct: bool,
     #[serde(default)]
     pub limits: crate::limits::Settings,
     #[serde(default)]
@@ -401,6 +404,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_mode_is_opt_in_and_persists_across_restarts() {
+        let old: Library = serde_json::from_str(r#"{"items":[],"profile":null}"#).unwrap();
+        assert!(!old.direct);
+        let home = tempfile::tempdir().unwrap();
+        for direct in [true, false] {
+            let (store, mut library) = Store::open(home.path()).unwrap();
+            library.direct = direct;
+            store.save(&library).unwrap();
+            drop(store);
+            assert_eq!(Store::open(home.path()).unwrap().1.direct, direct);
+        }
+    }
+
     #[test]
     fn library_lock_survives_atomic_saves() {
         let home = tempfile::tempdir().unwrap();

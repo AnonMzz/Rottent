@@ -12,10 +12,12 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
+	g "github.com/anacrolix/generics"
 	"github.com/anacrolix/torrent"
 	"github.com/anacrolix/torrent/metainfo"
 	"github.com/anacrolix/torrent/storage"
@@ -56,6 +58,11 @@ func jobStorage(root string, c command) (*jobFiles, error) {
 		return nil, errors.New("folder unavailable")
 	}
 	opts := storage.NewFileClientOpts{ClientBaseDir: dir}
+	// The isolated Mac engine checks partially downloaded files in place.
+	// Keep exactly those paths when switching between the two engines.
+	if runtime.GOOS == "darwin" {
+		opts.UsePartFiles = g.Some(false)
+	}
 	if !c.Legacy {
 		opts.FilePathMaker = func(o storage.FilePathMakerOpts) string {
 			if o.Info.IsDir() {
@@ -173,6 +180,14 @@ func (j *job) report(id string, now time.Time) (event, bool) {
 }
 
 func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
+	// Both the explicit command-line mode and the pipe preamble must match.
+	// A profile failure or a dropped tunnel never selects this branch.
+	if len(args) >= 2 && args[0] == "--direct" {
+		if !in.Scan() || in.Text() != "direct-v1" {
+			return "profile"
+		}
+		return serve(args[1:], in, out, &directNetwork{net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}}, nil, nil)
+	}
 	if len(args) < 4 {
 		return "profile"
 	}
@@ -206,17 +221,6 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 		return "setup"
 	}
 	defer stack.Close()
-	files := storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: root})
-	defer files.Close()
-	network := newTunnel(stack)
-	directS3 := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}
-	limits := command{}
-	down, up := cloud.NewLimiter(0), cloud.NewLimiter(0)
-	client, err := network.start(files, down, up)
-	if err != nil {
-		return "setup"
-	}
-	defer client.Close()
 	// netstack consumes packets via an ingress handler. A terminal tunnel
 	// read error still reaches this watcher and invalidates the whole session.
 	lost := make(chan struct{})
@@ -229,6 +233,23 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 			}
 		}
 	}()
+	return serve(roots, in, out, newTunnel(stack), lost, func() time.Time { return vpn.Stats().LastInbound })
+}
+
+// Direct and tunnel sessions have independent process lifetimes, resolvers,
+// sockets and clients. The network cannot be changed by a transfer command.
+func serve(roots []string, in *bufio.Scanner, out *json.Encoder, network sessionNetwork, lost <-chan struct{}, lastInbound func() time.Time) string {
+	files := storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: roots[0]})
+	defer files.Close()
+
+	directS3 := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}
+	limits := command{}
+	down, up := cloud.NewLimiter(0), cloud.NewLimiter(0)
+	client, err := network.start(files, down, up)
+	if err != nil {
+		return "setup"
+	}
+	defer client.Close()
 	responses := make(chan event)
 	commands := make(chan command)
 	done := make(chan struct{})
@@ -338,7 +359,7 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 				}(c)
 			case "fetch":
 				go func(c command) {
-					result := event{"event": "fetched", "request": c.Request, "response": network.fetch(c)}
+					result := event{"event": "fetched", "request": c.Request, "response": fetch(c, network.DialContext)}
 					select {
 					case responses <- result:
 					case <-done:
@@ -379,12 +400,14 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 				}
 			}
 		case now := <-tick.C:
-			last := vpn.Stats().LastInbound
-			if last.IsZero() {
-				last = started
-			}
-			if now.Sub(last) > 60*time.Second {
-				return "disconnected"
+			if lastInbound != nil {
+				last := lastInbound()
+				if last.IsZero() {
+					last = started
+				}
+				if now.Sub(last) > 60*time.Second {
+					return "disconnected"
+				}
 			}
 			for id, j := range jobs {
 				progress, finished := j.report(id, now)

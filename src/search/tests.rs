@@ -97,11 +97,7 @@ fn remote_requires_ready_engine_and_cannot_redirect_into_lan() {
         .unwrap();
     assert!(err.to_string().contains("VPN"));
     let (commands, rx) = mpsc::channel();
-    let engine = Engine {
-        commands,
-        events: mpsc::channel().1,
-        ready: true,
-    };
+    let engine = Engine::mock(commands, mpsc::channel().1, true);
     let job = Job::spawn(2, 0, source, Task::Feed("word".into()), Some(&engine));
     assert!(
         matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Command::Fetch { request:2,url,torrent:false } if url=="https://example.test/rss?token=signed%2Babc")

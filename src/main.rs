@@ -81,10 +81,13 @@ enum Panel {
     Destination,
     Add,
     Vpn,
+    ConfirmDirect,
 }
 
 #[derive(Clone, Copy)]
 enum Act {
+    ConfirmDirect,
+    EnableVpn,
     ApplyLimits,
     PeerUpload,
     Video(player::Control),
@@ -144,6 +147,7 @@ struct Desk {
     profile: Option<Arc<Profile>>,
     engine: Option<Engine>,
     connector: Box<Connector>,
+    direct_connector: Box<dyn FnMut(Vec<PathBuf>) -> anyhow::Result<Engine>>,
     updates: update::Updates,
     transfer_form: Option<limits::Form>,
     reconnect: Option<Reconnect>,
@@ -197,12 +201,16 @@ impl Desk {
             .organize(&mut library)
             .err()
             .map(|e| Failure::message(&e));
-        let profile = match folder.load_profile(&mut library) {
-            Ok(p) => p.map(Arc::new),
-            Err(_) => {
-                message =
-                    Some("Profil VPN indisponible. Importe à nouveau le fichier .ovpn.".into());
-                None
+        let profile = if library.direct {
+            None
+        } else {
+            match folder.load_profile(&mut library) {
+                Ok(p) => p.map(Arc::new),
+                Err(_) => {
+                    message =
+                        Some("Profil VPN indisponible. Importe à nouveau le fichier .ovpn.".into());
+                    None
+                }
             }
         };
         cx.spawn(async move |this, cx| {
@@ -235,6 +243,7 @@ impl Desk {
             profile,
             engine: None,
             connector: Box::new(connect),
+            direct_connector: Box::new(Engine::direct),
             updates: update::Updates::default(),
             transfer_form: None,
             reconnect: None,
@@ -256,7 +265,7 @@ impl Desk {
             transition: 0,
         };
         if desk.message.is_none()
-            && desk.profile.is_some()
+            && (desk.library.direct || desk.profile.is_some())
             && let Err(e) = desk.start_saved_session()
         {
             desk.message = Some(e.to_string());
@@ -265,7 +274,57 @@ impl Desk {
         desk
     }
 
+    fn change_network(&mut self, direct: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.direct == direct {
+            return;
+        }
+        // Stop the previous client (including any pending reconnect) before
+        // applying the new policy. An unsuccessful save never starts direct.
+        self.library.direct = false;
+        self.clear_engine();
+        self.login = None;
+        self.panel = Some(Panel::Vpn);
+        self.library.direct = direct;
+        if self.folder.save(&self.library).is_err() {
+            self.library.direct = false;
+            self.message = Some(if direct {
+                "Échec de l’enregistrement. La connexion directe reste désactivée."
+            } else {
+                "Transferts arrêtés. Le mode direct reste enregistré pour le prochain démarrage. Vérifie l’espace disque avant de quitter."
+            }.into());
+            return;
+        }
+        if !direct {
+            match self.folder.load_profile(&mut self.library) {
+                Ok(profile) => self.profile = profile.map(Arc::new),
+                Err(_) => {
+                    self.profile = None;
+                    self.message =
+                        Some("Profil VPN indisponible. Importe à nouveau le fichier .ovpn.".into());
+                    return;
+                }
+            }
+            if self.profile.is_none() {
+                return;
+            }
+        }
+        match self.start_saved_session() {
+            Ok(()) => self.panel = None,
+            Err(e) => {
+                self.show_login(window, cx);
+                self.message = Some(e.to_string());
+            }
+        }
+    }
+
     fn start_saved_session(&mut self) -> anyhow::Result<()> {
+        if self.library.direct {
+            self.folder.organize(&mut self.library)?;
+            self.engine = Some((self.direct_connector)(
+                self.folder.prepare_session(&self.library)?,
+            )?);
+            return Ok(());
+        }
         let profile = self
             .profile
             .as_ref()
@@ -277,6 +336,7 @@ impl Desk {
     }
 
     fn start_session(&mut self, login: Credentials) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.library.direct, "Active le VPN avant de te connecter.");
         let profile = self
             .profile
             .clone()
@@ -301,7 +361,7 @@ impl Desk {
         let Some(profile) = self
             .profile
             .as_ref()
-            .filter(|p| p.auth && !self.session_pending_or_connected())
+            .filter(|p| !self.library.direct && p.auth && !self.session_pending_or_connected())
         else {
             return;
         };
@@ -460,7 +520,7 @@ impl Desk {
         }
     }
 
-    fn vpn_error(&mut self, message: String) {
+    fn session_error(&mut self, message: String) {
         self.reconnect = None;
         if self.panel == Some(Panel::Vpn) {
             self.panel = None;
@@ -471,10 +531,10 @@ impl Desk {
 
     fn retry_now(&mut self) {
         if self.engine.is_none()
-            && self.reconnect.is_some()
+            && (self.reconnect.is_some() || self.library.direct)
             && let Err(e) = self.start_saved_session()
         {
-            self.vpn_error(e.to_string());
+            self.session_error(e.to_string());
         }
     }
 
@@ -638,7 +698,11 @@ impl Desk {
                     if let Some(retry) = retry {
                         self.reconnect = Some(retry);
                     } else {
-                        self.vpn_error(engine::explain(&reason));
+                        self.session_error(if self.library.direct {
+                            "Connexion directe interrompue. Ouvre les réglages réseau pour réessayer.".into()
+                        } else {
+                            engine::explain(&reason)
+                        });
                     }
                     reaction = Some(Mood::Alarm);
                     break;
@@ -722,6 +786,10 @@ impl Desk {
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("ovpn"))
             {
+                if self.library.direct {
+                    self.message = Some("Active le VPN avant d’importer un profil.".into());
+                    break;
+                }
                 if self.session_pending_or_connected() {
                     self.message = Some("Déconnecte le VPN avant de changer de profil.".into());
                     break;
@@ -992,7 +1060,7 @@ impl Desk {
                         // The guest's shared folders are fixed at boot.
                         self.clear_engine();
                         if let Err(e) = self.start_saved_session() {
-                            self.vpn_error(format!(
+                            self.session_error(format!(
                                 "Dossier enregistré. Reconnexion impossible. {e}"
                             ));
                         }
@@ -1082,8 +1150,21 @@ impl Desk {
                     }
                 }
             }
+            Act::ConfirmDirect => {
+                if self.panel == Some(Panel::ConfirmDirect) {
+                    self.change_network(true, window, cx);
+                }
+            }
+            Act::EnableVpn => {
+                if self.panel == Some(Panel::Vpn) {
+                    self.change_network(false, window, cx);
+                }
+            }
             Act::Connect | Act::SaveLogin => {
-                if self.session_pending_or_connected() || self.panel != Some(Panel::Vpn) {
+                if self.library.direct
+                    || self.session_pending_or_connected()
+                    || self.panel != Some(Panel::Vpn)
+                {
                     return;
                 }
                 match self.submit_login(cx) {
@@ -1271,7 +1352,7 @@ fn main() -> anyhow::Result<()> {
             Menu {
                 name: "Rottent".into(),
                 items: vec![
-                    MenuItem::action("Configurer OpenVPN…", Configure),
+                    MenuItem::action("VPN ou connexion directe…", Configure),
                     MenuItem::separator(),
                     MenuItem::action("Quitter Rottent", Quit),
                 ],
@@ -1346,11 +1427,7 @@ mod tests {
                 let mut d = Desk::new(store, library, window, cx);
                 let (commands, rx) = mpsc::channel();
                 let (tx, events) = mpsc::channel();
-                d.engine = Some(Engine {
-                    commands,
-                    events,
-                    ready: true,
-                });
+                d.engine = Some(Engine::mock(commands, events, true));
                 d.pump_transfers();
                 assert!(matches!(rx.try_recv(), Ok(Command::Start { .. })));
                 let failure = serde_json::json!({"event":"failed","id":id,"reason":"disk_full"});
@@ -1427,11 +1504,7 @@ mod tests {
         let expected = [library.items[0].id.clone(), library.items[4].id.clone()];
         let (commands, rx) = mpsc::channel();
         let (tx, events) = mpsc::channel();
-        let mut engine = Some(Engine {
-            commands,
-            events,
-            ready: false,
-        });
+        let mut engine = Some(Engine::mock(commands, events, false));
         let downloads = store.downloads.clone();
         cx.update(gpui_component::init);
         let mut handle = None;
@@ -1596,11 +1669,7 @@ mod tests {
         let (commands, _receiver) = std::sync::mpsc::channel();
         cx.update(|_, cx| {
             desk.update(cx, |d, cx| {
-                d.engine = Some(crate::Engine {
-                    ready: true,
-                    commands,
-                    events: std::sync::mpsc::channel().1,
-                });
+                d.engine = Some(Engine::mock(commands, mpsc::channel().1, true));
                 let i = &mut d.library.items[0];
                 i.progress(crate::protocol::Progress {
                     total: 3_607_322_611,
@@ -1776,11 +1845,11 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
                 let mut d = Desk::new(store, library, window, cx);
-                d.engine = Some(crate::Engine {
-                    ready: true,
-                    commands: std::sync::mpsc::channel().0,
-                    events: std::sync::mpsc::channel().1,
-                });
+                d.engine = Some(Engine::mock(
+                    std::sync::mpsc::channel().0,
+                    mpsc::channel().1,
+                    true,
+                ));
                 d
             });
             desk = Some(view.clone());

@@ -100,11 +100,12 @@ jobs:
           unzip -tq "$mac"
           unzip -tq "$win"
           unzip -Z1 "$mac" | grep -Fx Rottent.app/Contents/MacOS/Rottent
+          unzip -Z1 "$mac" | grep -Fx Rottent.app/Contents/Resources/Session/RottentDirect
           unzip -Z1 "$win" | grep -Fx Rottent/Rottent.exe
           unzip -Z1 "$win" | grep -Fx Rottent/RottentSession.exe
           sha256sum "$mac" "$win" > SHA256SUMS.txt
           flags=()
           if [[ "$PRERELEASE" == true ]]; then flags+=(--prerelease); fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Rottent $VERSION" "${flags[@]}" \
-            --notes 'macOS Apple Silicon et Windows x64. Extraire entièrement le ZIP avant ouverture. Sous Windows, conserver les deux exécutables ensemble. Aucun Docker, WSL ou pilote VPN à installer. Le moteur Windows requiert un profil TUN IPv4 AEAD avec tls-auth, tls-crypt ou tls-crypt-v2. Binaires Windows non signés et application macOS signée localement, sans notarisation.' \
+            --notes 'macOS Apple Silicon et Windows x64. Extraire entièrement le ZIP avant ouverture. Sous Windows, conserver les deux exécutables et le dossier VideoLAN ensemble. Aucun Docker, WSL ou pilote VPN à installer. VPN facultatif avec coupe-circuit BitTorrent en mode VPN. Pour activer le VPN sous Windows, utiliser un profil TUN IPv4 AEAD avec tls-auth, tls-crypt ou tls-crypt-v2. Binaires Windows non signés et application macOS signée localement, sans notarisation.' \
             "$mac" "$win" SHA256SUMS.txt
