@@ -223,9 +223,12 @@ impl Store {
         let mut options = OpenOptions::new();
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        // Windows file locks require more than append-only access.
         let lock = options
             .create(true)
-            .append(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
             .open(folder.join("lock"))?;
         lock.try_lock().context("Rottent est déjà ouvert.")?;
         let path = folder.join("library.json");
@@ -277,6 +280,21 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn library_lock_survives_atomic_saves() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut library) = Store::open(home.path()).unwrap();
+        store.save(&library).unwrap();
+        library.items.push(
+            Item::from_magnet("magnet:?xt=urn:btih:1966fc4eb9eea95a466dc4d1460ceb6d0e63b2bf")
+                .unwrap(),
+        );
+        store.save(&library).unwrap();
+        assert!(Store::open(home.path()).is_err());
+        drop(store);
+        assert_eq!(Store::open(home.path()).unwrap().1.items.len(), 1);
+    }
+
     #[test]
     fn offline_magnets() {
         let url = "magnet:?xt=urn:btih:1966fc4eb9eea95a466dc4d1460ceb6d0e63b2bf&dn=Un+test";
