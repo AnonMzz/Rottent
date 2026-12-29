@@ -50,30 +50,32 @@ try {
     $width = $bounds.Right - $bounds.Left
     $height = $bounds.Bottom - $bounds.Top
     function Save-RottentView([string]$name) {
-        foreach ($method in @('window','desktop')) {
-            $bmp = [Drawing.Bitmap]::new($width,$height)
-            $ctx = [Drawing.Graphics]::FromImage($bmp)
+        # Restrict the capture to this specific HWND, even when another window overlaps it.
+        $bmp = [Drawing.Bitmap]::new($width,$height)
+        $ctx = [Drawing.Graphics]::FromImage($bmp)
+        try {
+            $dc = $ctx.GetHdc()
             try {
-                if ($method -eq 'window') {
-                    $dc = $ctx.GetHdc()
-                    try { [void][Preview]::PrintWindow($w, $dc, 2) } finally { $ctx.ReleaseHdc($dc) }
-                } else {
-                    $ctx.CopyFromScreen($bounds.Left,$bounds.Top,0,0,$bmp.Size)
-                }
-                $bmp.Save("$PWD/screenshots/$name-$method.png",[Drawing.Imaging.ImageFormat]::Png)
-            } catch { Write-Warning $_ } finally { $ctx.Dispose(); $bmp.Dispose() }
-        }
+                if (![Preview]::PrintWindow($w, $dc, 2)) { throw "Cannot capture the preview window" }
+            } finally { $ctx.ReleaseHdc($dc) }
+            $bmp.Save("$PWD/screenshots/$name.png",[Drawing.Imaging.ImageFormat]::Png)
+        } finally { $ctx.Dispose(); $bmp.Dispose() }
     }
-    Save-RottentView 'Rottent'
+    Save-RottentView 'Rottent-window'
     $client = New-Object Preview+Rect
     [void][Preview]::GetClientRect($w,[ref]$client)
     $at = (375 -shl 16) -bor ($client.Right - 132)
-    [void][Preview]::PostMessage($w,0x200,0,$at)
-    Start-Sleep -Milliseconds 250
-    [void][Preview]::PostMessage($w,0x201,1,$at)
-    [void][Preview]::PostMessage($w,0x202,0,$at)
-    Start-Sleep -Seconds 2
-    Save-RottentView 'Pairs'
+    # Six seconds of the running GPUI view, including the peer list transition.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    for ($i=0; $i -lt 90; $i++) {
+        $delay = [int]($i * 1000 / 15) - $clock.ElapsedMilliseconds
+        if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+        if ($i -eq 28) { [void][Preview]::PostMessage($w,0x200,0,$at) }
+        if ($i -eq 33) { [void][Preview]::PostMessage($w,0x201,1,$at) }
+        if ($i -eq 35) { [void][Preview]::PostMessage($w,0x202,0,$at) }
+        Save-RottentView ('frame-{0:D3}' -f $i)
+    }
+    Save-RottentView 'Pairs-window'
 } finally {
     if (!$p.HasExited) { $p.Kill() }
 }
