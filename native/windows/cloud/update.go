@@ -118,9 +118,6 @@ func (q Task) update(ctx context.Context, transport http.RoundTripper, root stri
 		return err
 	}
 	result["name"] = next
-	if next == q.Cached {
-		return nil
-	}
 	platform := "macOS-arm64"
 	if runtime.GOOS == "windows" {
 		platform = "Windows-x64"
@@ -132,6 +129,16 @@ func (q Task) update(ctx context.Context, transport http.RoundTripper, root stri
 		}
 		if a.Size < 1 || a.Size > maxArchive || a.ID <= 0 || len(a.Digest) != 71 || !strings.HasPrefix(a.Digest, "sha256:") {
 			return errArchive
+		}
+		digest := strings.TrimPrefix(a.Digest, "sha256:")
+		if _, err := hex.DecodeString(digest); err != nil {
+			return errArchive
+		}
+		// Pin the digest supplied by GitHub even for a cached release. The
+		// installer rechecks its private copy before extracting anything.
+		result["sha256"] = digest
+		if next == q.Cached {
+			return nil
 		}
 		dir, err := outputDir(root, q.Output)
 		if err != nil {

@@ -176,6 +176,8 @@ pub struct Multipart {
 #[derive(Serialize, Deserialize, Debug, Default)]
 #[serde(default)]
 pub struct CloudReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
     pub cancelled: bool,

@@ -1,3 +1,5 @@
+mod install;
+
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use protocol::CloudReply;
@@ -8,11 +10,61 @@ use serde_json::json;
 pub const REQUEST: u64 = 0;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub automatic: bool,
+    pub install_on_quit: bool,
     pub(super) archive: Option<(String, PathBuf)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocked: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            automatic: false,
+            install_on_quit: true,
+            archive: None,
+            digest: None,
+            blocked: None,
+        }
+    }
+}
+
+impl Settings {
+    pub fn allow_retry(&mut self) {
+        self.blocked = None;
+    }
+    pub fn clear_archive(&mut self) {
+        self.archive = None;
+        self.digest = None;
+    }
+}
+
+fn newer(version: &str, current: &str) -> bool {
+    fn parse(s: &str) -> Option<[u32; 3]> {
+        let mut parts = s.split('.');
+        let mut numbers = [0; 3];
+        for n in &mut numbers {
+            let part = parts.next()?;
+            *n = part.parse().ok()?;
+            if part != n.to_string() {
+                return None;
+            }
+        }
+        parts.next().is_none().then_some(numbers)
+    }
+    let (base, dev) = current
+        .split_once('-')
+        .map_or((current, false), |(v, _)| (v, true));
+    matches!((parse(version),parse(base)),(Some(v),Some(local)) if v>local || (dev && v==local))
+}
+
+fn valid_digest(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 #[derive(Default)]
@@ -49,8 +101,20 @@ impl Desk {
             .updates
             .archive
             .as_ref()
-            .filter(|(version, _)| version != env!("CARGO_PKG_VERSION"))
+            .filter(|(version, _)| newer(version, env!("CARGO_PKG_VERSION")))
             .map(|(v, p)| (v.as_str(), p.as_path()))
+    }
+
+    pub fn pending_install(&self) -> Option<(&str, &std::path::Path, &str)> {
+        let settings = &self.library.updates;
+        let (version, path) = self.update_archive()?;
+        let hash = settings.digest.as_deref()?;
+        (settings.install_on_quit
+            && settings.blocked.as_deref() != Some(version)
+            && valid_digest(hash)
+            && path.is_absolute()
+            && path.file_name()? == std::ffi::OsStr::new(&archive_name(version)))
+        .then_some((version, path, hash))
     }
 
     pub fn schedule_update(&mut self, now: Instant) {
@@ -86,7 +150,15 @@ impl Desk {
         let dir = self.folder.restore_dir()?;
         let cached = self
             .update_archive()
-            .filter(|(_, path)| path.is_file())
+            .filter(|(_, path)| {
+                path.is_file()
+                    && self
+                        .library
+                        .updates
+                        .digest
+                        .as_deref()
+                        .is_some_and(valid_digest)
+            })
             .map(|(v, _)| v);
         let task = json!({
             "action":"update", "current":env!("CARGO_PKG_VERSION"), "cached":cached,
@@ -123,35 +195,46 @@ impl Desk {
         }
         let Some(version) = reply.name else {
             self.updates.status = "Tu utilises déjà la dernière version disponible.".into();
-            if self.library.updates.archive.take().is_some() {
+            if self.library.updates.archive.is_some() {
+                self.library.updates.clear_archive();
                 self.save()
             }
             return;
         };
-        self.updates.status = match self.finish_update(dir, &version) {
-            Ok(()) => format!("Version {version} prête à installer."),
+        self.updates.status = match self.finish_update(dir, &version, reply.sha256.as_deref()) {
+            Ok(()) => format!("Version {version} téléchargée et vérifiée."),
             Err(e) => Failure::message(&e),
         };
     }
 
-    fn finish_update(&mut self, dir: tempfile::TempDir, version: &str) -> Result<()> {
+    fn finish_update(
+        &mut self,
+        dir: tempfile::TempDir,
+        version: &str,
+        digest: Option<&str>,
+    ) -> Result<()> {
         ensure!(
-            version.split('.').count() == 3
-                && version
-                    .split('.')
-                    .all(|s| s.parse::<u32>().is_ok_and(|n| n.to_string() == s)),
+            newer(version, env!("CARGO_PKG_VERSION")),
             "Version GitHub invalide."
         );
+        let hash = digest
+            .filter(|s| valid_digest(s))
+            .context("Empreinte GitHub invalide.")?;
         if !dir.path().join("data").exists() {
-            ensure!(
-                self.update_archive()
-                    .is_some_and(|(v, p)| v == version && p.is_file()),
-                "Archive introuvable. Relance la vérification."
-            );
+            if !self
+                .update_archive()
+                .is_some_and(|(v, p)| v == version && p.is_file())
+                || self.library.updates.digest.as_deref() != Some(hash)
+            {
+                self.library.updates.clear_archive();
+                self.save();
+                anyhow::bail!("Archive modifiée ou introuvable. Relance la vérification.");
+            }
             return Ok(());
         }
         let path = self.folder.finish_restore(dir, &archive_name(version))?;
         self.library.updates.archive = Some((version.to_owned(), path));
+        self.library.updates.digest = Some(hash.into());
         self.save();
         Ok(())
     }
@@ -165,6 +248,57 @@ mod tests {
     };
     use gpui::{Modifiers, TestAppContext, prelude::*};
     use std::sync::mpsc;
+
+    #[test]
+    fn only_a_newer_stable_build_is_eligible() {
+        for v in [
+            "0.4.5",
+            "0.4.6",
+            "0.4.7-dev",
+            "0.04.7",
+            "../7.0.0",
+            "0.4.6.1",
+        ] {
+            assert!(!super::newer(v, "0.4.6"));
+        }
+        assert!(super::newer("0.4.10", "0.4.6"));
+        assert!(super::newer("0.4.6", "0.4.6-dev"));
+        let previous: super::Settings =
+            serde_json::from_str(r#"{"automatic":true,"archive":["1.2.3","old.zip"]}"#).unwrap();
+        assert!(previous.automatic && previous.install_on_quit && previous.digest.is_none());
+    }
+
+    #[gpui::test]
+    fn rollback_prevents_install_loops(cx: &mut TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut library) = Store::open(home.path()).unwrap();
+        store
+            .write_private(
+                "update-result.json",
+                &serde_json::json!({"version":"1.2.3","status":"restored"}),
+            )
+            .unwrap();
+        let archive = ("1.2.3".to_string(), home.path().join(archive_name("1.2.3")));
+        library.updates.digest = Some("ab".repeat(32));
+        library.updates.archive = Some(archive.clone());
+        cx.update(gpui_component::init);
+        cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| {
+                let mut d = Desk::new(store, library, w, cx);
+                assert!(d.message.as_deref().unwrap().contains("restaurée"));
+                assert!(d.update_archive().is_none());
+                d.library.updates.archive = Some(archive);
+                d.library.updates.digest = Some("ab".repeat(32));
+                assert!(d.pending_install().is_none());
+                d.library.updates.allow_retry();
+                assert!(d.pending_install().is_some());
+                d.library.updates.digest = None;
+                assert!(d.pending_install().is_none());
+                d
+            });
+            Root::new(view, w, cx)
+        });
+    }
 
     #[gpui::test]
     fn checks_use_the_tunnel_once_and_leave_a_verified_zip_for_the_user(cx: &mut TestAppContext) {
@@ -212,6 +346,7 @@ mod tests {
                     reply: CloudReply {
                         finished: true,
                         name: Some("1.2.3".into()),
+                        sha256: Some("ab".repeat(32)),
                         ..Default::default()
                     },
                 })
@@ -219,6 +354,9 @@ mod tests {
                 d.poll_at(now, cx);
                 let (_, path) = d.update_archive().unwrap();
                 assert!(path.ends_with(archive_name("1.2.3")) && path.is_file());
+                assert!(d.pending_install().is_some());
+                d.library.updates.install_on_quit = false;
+                assert!(d.pending_install().is_none());
                 d.poll_at(now + Duration::from_secs(60), cx);
                 assert!(rx.try_recv().is_err());
                 d.poll_at(now + DAY, cx);

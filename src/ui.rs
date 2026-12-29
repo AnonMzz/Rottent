@@ -483,6 +483,8 @@ impl Desk {
                     .child(text(
                         if self.updates.busy() {
                             "Mise à jour…"
+                        } else if self.pending_install().is_some() {
+                            "À la fermeture"
                         } else if self.update_archive().is_some() {
                             "ZIP prêt"
                         } else {
@@ -882,23 +884,55 @@ impl Desk {
                 card = self.limits_panel(card, cx);
             }
             Panel::Updates => {
-                let on = self.library.updates.automatic;
+                let settings = &self.library.updates;
+                let toggle = |id: &'static str,
+                              action: Act,
+                              label: &'static str,
+                              hint: &'static str,
+                              on: bool| {
+                    button(cx, id, action)
+                        .debug_selector(move || id.into())
+                        .p(px(12.))
+                        .rounded(px(12.))
+                        .gap(px(12.))
+                        .bg(rgb(WHITE))
+                        .hover(|s| s.bg(rgb(PALE)))
+                        .child(
+                            col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .child(text(label, 14., INK).font_weight(FontWeight::SEMIBOLD))
+                                .child(text(hint, 12.5, SUB)),
+                        )
+                        .child(
+                            row()
+                                .flex_none()
+                                .w(px(34.))
+                                .h(px(20.))
+                                .px(px(3.))
+                                .rounded_full()
+                                .bg(rgb(if on { VIOLET } else { 0xb3afc9 }))
+                                .when(on, |r| r.justify_end())
+                                .child(div().size(px(14.)).rounded_full().bg(rgb(WHITE))),
+                        )
+                };
                 card = card
+                    .gap(px(12.))
                     .child(text(format!("Rottent {}  ·  {}",env!("CARGO_PKG_VERSION"),if cfg!(windows) {"Windows x64"} else {"macOS Apple Silicon"}),14.,SUB))
-                    .child(button(cx,"automatic",Act::AutoUpdate)
-                        .debug_selector(||"auto-update".into())
-                        .p(px(12.)).rounded(px(12.)).gap(px(10.)).bg(rgb(WHITE))
-                        .hover(|s|s.bg(rgb(PALE)))
-                        .child(text("Téléchargement automatique",14.,INK).font_weight(FontWeight::SEMIBOLD).flex_1())
-                        .child(row().w(px(34.)).h(px(20.)).px(px(3.)).rounded_full()
-                            .bg(rgb(if on {VIOLET}else{0xb3afc9})).when(on,|r|r.justify_end())
-                            .child(div().size(px(14.)).rounded_full().bg(rgb(WHITE)))))
-                    .child(text("À la connexion puis toutes les 24 h, Rottent vérifie GitHub et télécharge la dernière version stable dans « Terminés ». Le ZIP est vérifié par SHA-256. Tu choisis quand l’installer.",13.,SUB))
-                    .when(!self.online(),|d|d.child(text("Connexion requise pour accéder à GitHub.",13.,DEEP)))
+                    .child(toggle("auto-update",Act::AutoUpdate,"Téléchargement automatique","Vérifie GitHub à la connexion, puis toutes les 24 h.", settings.automatic))
+                    .child(toggle("install-on-quit",Act::InstallOnQuit,"Installer à la fermeture","Restaure la version précédente si la nouvelle ne démarre pas.",settings.install_on_quit))
+                    .when(!self.online() && self.update_archive().is_none(),|d|d.child(text("Connexion requise pour accéder à GitHub.",13.,DEEP)))
                     .when(!self.updates.status.is_empty(), |d|d.child(text(self.updates.status.clone(),14.,DEEP)))
-                    .when_some(self.update_archive(),|d,(version,_)|d.child(text(format!("Extrais le ZIP {version} et quitte Rottent avant de remplacer l’application."),13.,SUB)))
+                    .when_some(self.update_archive(),|d,(version,_)|d.child(text(if self.pending_install().is_some(){
+                        format!("La version {version} sera installée quand tu quitteras Rottent.")
+                    }else if settings.install_on_quit {
+                        "Relance la vérification pour autoriser l’installation de cette version.".into()
+                    }else{
+                        format!("Installation manuelle du ZIP {version} après avoir quitté Rottent.")
+                    },13.,SUB)))
                     .child(row().gap(px(8.)).justify_end()
-                        .when(self.online() && !self.updates.busy(), |r|r.child(pill(cx,"check-update","refresh","Vérifier et télécharger",Act::CheckUpdate,self.update_archive().is_none())))
+                        .when(self.online() && !self.updates.busy(), |r|r.child(pill(cx,"check-update","refresh",if self.update_archive().is_none(){"Vérifier et télécharger"}else{"Vérifier"},Act::CheckUpdate,self.update_archive().is_none())))
                         .when(self.update_archive().is_some(),|r|r.child(pill(cx,"open-update","folder","Voir le ZIP",Act::RevealUpdate,true))));
             }
             Panel::Storage => {

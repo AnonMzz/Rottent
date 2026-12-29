@@ -389,6 +389,10 @@ impl Store {
         ))
     }
 
+    pub(crate) fn state_dir(&self) -> &std::path::Path {
+        &self.folder
+    }
+
     pub fn save(&self, library: &Library) -> Result<()> {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
         let mut writer = BufWriter::new(tmp.as_file_mut());

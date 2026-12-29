@@ -93,6 +93,7 @@ enum Act {
     Video(player::Control),
     PlayLocal(usize, usize),
     AutoUpdate,
+    InstallOnQuit,
     CheckUpdate,
     RevealUpdate,
     Place(cloud::Placement),
@@ -227,13 +228,6 @@ impl Desk {
             }
         })
         .detach();
-        cx.on_app_quit(|desk, _| {
-            desk.reconnect = None;
-            desk.engine.take();
-            desk.save();
-            async {}
-        })
-        .detach();
         let mut desk = Self {
             awaiting: vec![],
             drive: cloud::Drive::new(&folder, window, cx),
@@ -270,6 +264,7 @@ impl Desk {
         {
             desk.message = Some(e.to_string());
         }
+        desk.previous_update();
         desk.refresh(None, cx);
         desk
     }
@@ -915,12 +910,19 @@ impl Desk {
                 self.save();
                 self.schedule_update(Instant::now());
             }
-            Act::CheckUpdate => self.check_update(Instant::now()),
+            Act::InstallOnQuit => {
+                self.library.updates.install_on_quit = !self.library.updates.install_on_quit;
+                self.save();
+            }
+            Act::CheckUpdate => {
+                self.library.updates.allow_retry();
+                self.check_update(Instant::now());
+            }
             Act::RevealUpdate => {
                 if let Some((_, path)) = self.update_archive().filter(|(_, p)| p.is_file()) {
                     cx.reveal_path(path);
                 } else {
-                    self.library.updates.archive = None;
+                    self.library.updates.clear_archive();
                     self.save();
                     self.updates.status = "Archive déplacée. Relance la vérification.".into();
                 }
@@ -1310,6 +1312,19 @@ fn main() -> anyhow::Result<()> {
             std::env::set_var("VLC_PLUGIN_PATH", root.join("plugins"));
         }
     }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--update-check")
+    {
+        // Do not open the library, resume transfers, or show a window.
+        player::check_runtime()?;
+        Application::new().with_assets(Art).run(|cx| {
+            gpui_component::init(cx);
+            println!("Rottent {}", env!("CARGO_PKG_VERSION"));
+            cx.quit();
+        });
+        return Ok(());
+    }
     let home = std::env::home_dir().expect("Dossier personnel introuvable");
     let (store, mut library) = Store::open(&home)?;
     // Offline upgrades use the same exclusive lock and journal as normal startup.
@@ -1397,6 +1412,14 @@ fn main() -> anyhow::Result<()> {
                 #[cfg(target_os = "macos")]
                 hide_window_buttons(window);
                 let desk = cx.new(|cx| Desk::new(store, library, window, cx));
+                // Keep the entity alive until quit even when the last window
+                // has already been released (Windows close button).
+                let closing = desk.clone();
+                cx.on_app_quit(move |cx| {
+                    closing.update(cx, |desk, _| desk.shutdown());
+                    async {}
+                })
+                .detach();
                 cx.new(|cx| Root::new(desk, window, cx))
             },
         )

@@ -16,6 +16,7 @@ try {
     go mod verify
     go test -mod=readonly '-tags=disable_libutp,nosqlite' ./...
     go build -mod=readonly '-tags=disable_libutp,nosqlite' -trimpath -ldflags '-s -w' -o "$root/RottentSession.exe" .
+    go build -mod=readonly -trimpath -ldflags '-s -w -H=windowsgui' -o "$root/RottentUpdater.exe" ./cmd/updater
 } finally {
     Pop-Location
 }

@@ -75,8 +75,8 @@ func TestUpdate(t *testing.T) {
 	run := func() error {
 		result := Event{}
 		err := q.update(context.Background(), transport, dir, func(Event) {}, result)
-		if err == nil && result["name"] != "0.4.4" {
-			t.Fatal("bad tag")
+		if err == nil && (result["name"] != "0.4.4" || result["sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte(valid)))) {
+			t.Fatal("missing tag or digest")
 		}
 		return err
 	}
