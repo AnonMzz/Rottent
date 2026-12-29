@@ -20,7 +20,14 @@ fn send(event: Event) {
     println!("{}", serde_json::to_string(&event).unwrap());
 }
 
-async fn start(session: Arc<Session>, id: String, source: Source) -> Result<()> {
+async fn start(session: Arc<Session>, id: String, source: Source, directory: String) -> Result<()> {
+    ensure!(
+        !directory.is_empty()
+            && !directory.starts_with('.')
+            && !directory.contains(['/', '\\', '\0'])
+    );
+    let dir = std::path::Path::new("/downloads").join(&directory);
+    ensure!(dir.is_dir() && !dir.is_symlink());
     let input = match source {
         Source::Magnet(url) => {
             ensure!(url.starts_with("magnet:?"));
@@ -41,7 +48,7 @@ async fn start(session: Arc<Session>, id: String, source: Source) -> Result<()> 
     };
     let opts = AddTorrentOptions {
         // Each torrent owns a separate directory. On resume rqbit checks the pieces.
-        sub_folder: Some(id),
+        sub_folder: Some(directory),
         overwrite: true,
         ..Default::default()
     };
@@ -171,10 +178,10 @@ async fn main() -> Result<()> {
                     Command::Ping => (),
                     Command::Quit => break,
                     Command::Stop { id } => {meters.remove(&id); stop(&session, &mut jobs, &id).await?;},
-                    Command::Start { id, source } => {
+                    Command::Start { id, source, directory } => {
                         meters.remove(&id);
                         stop(&session, &mut jobs, &id).await?;
-                        jobs.insert(id.clone(), tokio::spawn(start(session.clone(), id, source)));
+                        jobs.insert(id.clone(), tokio::spawn(start(session.clone(), id, source, directory)));
                     }
                 }
             },

@@ -327,8 +327,8 @@ impl Desk {
                     .gap(px(8.))
                     .hover(|s| s.bg(rgb(SIDE)))
                     .child(icon("folder", 17., INK))
-                    .child(text("Téléchargements", 13., INK).font_weight(FontWeight::MEDIUM))
-                    .tooltip(|w, cx| Tooltip::new("Ouvrir ~/Downloads/Rottent").build(w, cx)),
+                    .child(text("Documents/Rotten", 13., INK).font_weight(FontWeight::MEDIUM))
+                    .tooltip(|w, cx| Tooltip::new("Ouvrir Documents/Rotten").build(w, cx)),
             )
     }
 

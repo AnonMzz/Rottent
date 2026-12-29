@@ -21,7 +21,7 @@ fn transfer_survives_tunnel_loss(cx: &mut TestAppContext) {
         .unwrap();
     library.profile = Some(path);
     let item = Item::from_file(&fixture.join("local.torrent")).unwrap();
-    let file = store.downloads.join(&item.id).join("test.bin");
+    let file = store.root.join("Terminés/test/test.bin");
     library.items.push(item);
     let probe = fixture.join("probe");
     let package = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

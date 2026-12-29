@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/anacrolix/torrent/metainfo"
 	openvpn "github.com/n0madic/go-openvpn"
 )
 
@@ -93,5 +96,45 @@ func TestOpenVPNUDPTransport(t *testing.T) {
 	response, err := transport.ReadPacket(ctx)
 	if err != nil || !bytes.Equal(payload, response) {
 		t.Fatal("UDP round trip failed", err)
+	}
+}
+
+func TestNamedJobFolders(t *testing.T) {
+	root := t.TempDir()
+	for _, bad := range []string{"", "..", "../escape", "A/B", "C:\\path", ".hidden", "missing"} {
+		if _, err := jobStorage(root, command{Directory: bad}); err == nil {
+			t.Fatalf("unexpected folder %q", bad)
+		}
+	}
+	for _, legacy := range []bool{false, true} {
+		dir := "Démo"
+		if legacy {
+			dir = "Ancien"
+		}
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := jobStorage(root, command{Directory: dir, Legacy: legacy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := metainfo.Info{Name: "Démo", PieceLength: 16384, Files: []metainfo.FileInfo{{Path: []string{"docs", "test.txt"}}}}
+		files, err := store.OpenTorrent(t.Context(), &info, metainfo.Hash{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := files.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		want := filepath.Join(root, dir)
+		if legacy {
+			want = filepath.Join(want, "Démo")
+		}
+		if _, err := os.Stat(filepath.Join(want, "docs", "test.txt")); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

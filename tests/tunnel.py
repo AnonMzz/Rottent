@@ -150,13 +150,14 @@ def exercise(tmp, proto, server_image, client_image, config, interrupt=False, re
         print(proto, base64.b64encode(config.encode()).decode(), login, sep="\n", file=client.stdin, flush=True)
         wait_for(lambda e: e["event"] == "ready")
         print(proto, "OpenVPN ready", flush=True)
-        start = dict(op="start", id=digest, source={"Torrent": base64.b64encode(torrent).decode()})
+        (downloads/"Transfert de test").mkdir(exist_ok=True)
+        start = dict(op="start", id=digest, directory="Transfert de test", source={"Torrent": base64.b64encode(torrent).decode()})
         send(start)
         wait_for(lambda e: not e["checking"] and 0 < e["done"] < len(DATA))
         if interrupt:
             send(dict(op="quit"))
             client.wait(timeout=6)
-            partial = (downloads/digest/"test.bin").read_bytes()
+            partial = (downloads/"Transfert de test"/"test.bin").read_bytes()
             available = bytearray(b"\xff" * 8)
             for index, offset in enumerate(range(0, len(DATA), PIECE)):
                 if partial[offset:offset+PIECE] == DATA[offset:offset+PIECE]:
@@ -174,11 +175,11 @@ def exercise(tmp, proto, server_image, client_image, config, interrupt=False, re
                                and p["received"] > 0 for p in e["peers"]))
         print(proto, "peer address and rate verified", flush=True)
         wait_for(lambda e: e["finished"])
-        assert (downloads/digest/"test.bin").read_bytes() == DATA
+        assert (downloads/"Transfert de test"/"test.bin").read_bytes() == DATA
         print(proto, "pause and resume verified" if proto == "udp" else "cold restart verified", flush=True)
         if proto == "udp":
             # Exercise loss while a second transfer is actively receiving data.
-            for path in (downloads/digest).iterdir():
+            for path in (downloads/"Transfert de test").iterdir():
                 path.unlink()
             send(start)
             wait_for(lambda e: 0 < e["done"] < len(DATA))

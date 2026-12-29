@@ -1,4 +1,5 @@
 mod credentials;
+mod storage;
 use crate::protocol::{Command, Progress, Source};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, prelude::BASE64_STANDARD};
@@ -10,6 +11,7 @@ use std::{
     io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
+use storage::Location;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Order {
@@ -41,6 +43,13 @@ pub struct Item {
     pub finished: bool,
     pub total: u64,
     pub done: u64,
+    #[serde(default)]
+    location: Option<Location>,
+    #[cfg(windows)]
+    #[serde(default)]
+    legacy_layout: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moving_to: Option<Location>,
     #[serde(skip)]
     pub failed: bool,
     #[serde(skip)]
@@ -60,6 +69,10 @@ impl Item {
             finished: false,
             total,
             done: 0,
+            location: None,
+            #[cfg(windows)]
+            legacy_layout: false,
+            moving_to: None,
             failed: false,
             live: None,
             card: Card::default(),
@@ -130,13 +143,6 @@ impl Item {
         !self.paused && !self.finished && !self.failed
     }
 
-    pub fn start(&self) -> Command {
-        Command::Start {
-            id: self.id.clone(),
-            source: self.source.clone(),
-        }
-    }
-
     pub fn ratio(&self) -> f32 {
         if self.total == 0 {
             0.
@@ -193,13 +199,19 @@ pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
 #[derive(Default, Serialize, Deserialize)]
 pub struct Library {
     pub items: Vec<Item>,
+    #[serde(default)]
+    legacy_checked: bool,
     pub profile: Option<PathBuf>,
+    #[serde(default)]
+    pub profile_local: bool,
     #[serde(default)]
     pub profile_sha256: Option<String>,
 }
 
 pub struct Store {
     pub downloads: PathBuf,
+    pub root: PathBuf,
+    legacy: PathBuf,
     folder: PathBuf,
     _lock: File,
 }
@@ -218,7 +230,17 @@ impl Store {
         let folder = home.join("Library/Application Support/Rottent");
         #[cfg(windows)]
         let folder = home.join("AppData/Local/Rottent");
-        let downloads = home.join("Downloads/Rottent");
+        let documents = home.join("Documents");
+        // Resolve redirected Windows Documents (including OneDrive), but never
+        // escape the temporary homes used by tests.
+        #[cfg(windows)]
+        let documents = if dirs::home_dir().as_deref() == Some(home) {
+            dirs::document_dir().unwrap_or(documents)
+        } else {
+            documents
+        };
+        let root = documents.join("Rotten");
+        let downloads = root.join("En cours");
         private_dir(&folder)?;
         let mut options = OpenOptions::new();
         #[cfg(unix)]
@@ -236,7 +258,10 @@ impl Store {
             serde_json::from_reader(std::io::BufReader::new(File::open(path)?))
                 .context("La bibliothèque est illisible. Le fichier d’origine est conservé.")?
         } else {
-            Library::default()
+            Library {
+                legacy_checked: true,
+                ..Default::default()
+            }
         };
         ensure!(
             library
@@ -248,21 +273,13 @@ impl Store {
         Ok((
             Self {
                 downloads,
+                root,
+                legacy: home.join("Downloads/Rottent"),
                 folder,
                 _lock: lock,
             },
             library,
         ))
-    }
-
-    pub fn ensure_downloads(&self) -> Result<()> {
-        private_dir(&self.downloads)
-            .context("Impossible de créer le dossier Téléchargements/Rottent.")?;
-        ensure!(
-            !self.downloads.is_symlink(),
-            "Le dossier Rottent ne doit pas être un lien symbolique."
-        );
-        Ok(())
     }
 
     pub fn save(&self, library: &Library) -> Result<()> {

@@ -1,0 +1,146 @@
+use super::*;
+
+fn torrent(number: usize, name: &str) -> Item {
+    let mut item = Item::from_magnet(&format!("magnet:?xt=urn:btih:{number:040x}")).unwrap();
+    item.name = name.to_string();
+    item
+}
+
+#[test]
+fn readable_folders_survive_restart_and_metadata_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, mut lib) = Store::open(home.path()).unwrap();
+    assert_eq!(store.root, home.path().join("Documents/Rotten"));
+    lib.items.push(torrent(1, "Magnet · 000000000000…"));
+    lib.items.push(torrent(2, "Magnet · 111111111111…"));
+    store.start(&mut lib, 0).unwrap();
+    store.start(&mut lib, 1).unwrap();
+    let working = store.open_path(Some(&lib.items[0])).unwrap();
+    assert_eq!(working, store.downloads.join("Téléchargement"));
+    assert_eq!(
+        store.open_path(Some(&lib.items[1])).unwrap(),
+        store.downloads.join("Téléchargement (2)")
+    );
+    fs::write(working.join("data.iso"), b"local pieces").unwrap();
+    lib.items[0].name = "Linux Mint 22.3.iso".into();
+    store.save(&lib).unwrap();
+    drop(store);
+    let (store, mut lib) = Store::open(home.path()).unwrap();
+    store.organize(&mut lib).unwrap();
+    assert!(
+        matches!(store.start(&mut lib, 0).unwrap(), Command::Start {directory, ..} if directory == "Téléchargement")
+    );
+    let other = store.root.join("Terminés/Linux Mint 22.3");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("data.iso"), b"other").unwrap();
+    lib.items[0].finished = true;
+    store.finish(&mut lib, 0).unwrap();
+    assert!(!working.exists());
+    let saved = store.open_path(Some(&lib.items[0])).unwrap();
+    assert_eq!(saved, store.root.join("Terminés/Linux Mint 22.3 (2)"));
+    assert_eq!(fs::read(saved.join("data.iso")).unwrap(), b"local pieces");
+    assert_eq!(fs::read(other.join("data.iso")).unwrap(), b"other");
+    assert!(!store.legacy.exists());
+}
+
+#[test]
+fn upgrades_old_library_once_and_preserves_orphans_without_requeuing() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, _) = Store::open(home.path()).unwrap();
+    let a = torrent(1, "Démo.zip");
+    let mut b = torrent(2, "Démo.zip");
+    b.finished = true;
+    for (id, name) in [(&a.id, "1"), (&b.id, "2"), (&"f".repeat(40), "3")] {
+        let path = store.legacy.join(id);
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("Démo.zip"), name.as_bytes()).unwrap();
+    }
+    fs::create_dir(store.legacy.join("Personnel")).unwrap();
+    let old = serde_json::json!({"items": [a,b],"profile":null});
+    fs::write(store.folder.join("library.json"), old.to_string()).unwrap();
+    drop(store);
+    let (store, mut lib) = Store::open(home.path()).unwrap();
+    store.organize(&mut lib).unwrap();
+    assert_eq!(lib.items.len(), 2);
+    for (folder, data) in [("En cours", "1"), ("Terminés", "2"), ("Archives", "3")] {
+        assert_eq!(
+            fs::read(store.root.join(folder).join("Démo/Démo.zip")).unwrap(),
+            data.as_bytes()
+        );
+    }
+    assert!(store.legacy.join("Personnel").exists());
+    let unrelated = store.legacy.join("e".repeat(40));
+    fs::create_dir(&unrelated).unwrap();
+    drop(store);
+    let (store, mut lib) = Store::open(home.path()).unwrap();
+    store.organize(&mut lib).unwrap();
+    assert!(unrelated.exists());
+    assert!(
+        matches!(store.start(&mut lib, 0).unwrap(), Command::Start { directory, .. } if directory == "Démo")
+    );
+}
+
+#[test]
+fn resumes_interrupted_rename_without_duplicating_files() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, mut lib) = Store::open(home.path()).unwrap();
+    lib.items.push(torrent(1, "Archive.zip"));
+    store.start(&mut lib, 0).unwrap();
+    let src = store.downloads.join("Archive");
+    let dst = store.root.join("Terminés/Archive");
+    fs::write(src.join("file"), b"saved").unwrap();
+    lib.items[0].finished = true;
+    lib.items[0].moving_to = Some(Location::Finished("Archive".into()));
+    store.save(&lib).unwrap();
+    move_dir(&src, &dst).unwrap();
+    drop(store);
+    let (store, mut lib) = Store::open(home.path()).unwrap();
+    store.organize(&mut lib).unwrap();
+    assert!(lib.items[0].moving_to.is_none());
+    assert_eq!(store.open_path(Some(&lib.items[0])).unwrap(), dst);
+    assert_eq!(fs::read(dst.join("file")).unwrap(), b"saved");
+    assert_eq!(fs::read_dir(store.root.join(FINISHED)).unwrap().count(), 1);
+}
+
+#[test]
+fn path_safety_and_exclusive_moves() {
+    for name in [
+        "..",
+        ".hidden",
+        "../outside",
+        "C:\\bad",
+        "/tmp",
+        "a\0b",
+        "COM1",
+        "nul.dat",
+        "AUX",
+        "CON",
+        "a.",
+    ] {
+        assert!(!valid_name(name), "{name:?}");
+        assert!(valid_name(&title(name)));
+    }
+    assert!(valid_name(&title(&"猫".repeat(500))));
+    assert_eq!(title("..//Une : démo ?*.mkv"), "Une démo");
+    let home = tempfile::tempdir().unwrap();
+    let a = home.path().join("one");
+    let b = home.path().join("two");
+    fs::create_dir(&a).unwrap();
+    fs::create_dir(&b).unwrap();
+    assert!(move_dir(&a, &b).is_err());
+    assert!(a.is_dir() && b.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_symlink_in_place_of_the_working_directory() {
+    let home = tempfile::tempdir().unwrap();
+    let (store, mut lib) = Store::open(home.path()).unwrap();
+    lib.items.push(torrent(1, "Example"));
+    store.start(&mut lib, 0).unwrap();
+    let folder = store.downloads.join("Example");
+    fs::rename(&folder, store.downloads.join("Original")).unwrap();
+    std::os::unix::fs::symlink(home.path(), folder).unwrap();
+    assert!(store.start(&mut lib, 0).is_err());
+    assert!(store.open_path(Some(&lib.items[0])).is_err());
+}

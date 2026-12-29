@@ -11,7 +11,9 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/anacrolix/torrent"
@@ -21,12 +23,38 @@ import (
 )
 
 type command struct {
-	Op     string
-	ID     string
-	Source struct {
+	Op        string
+	ID        string
+	Directory string
+	Legacy    bool
+	Source    struct {
 		Magnet  string
 		Torrent []byte
 	}
+}
+
+// Use a single private, pre-allocated folder per job. Legacy multi-file
+// jobs must retain their former inner directory to resume existing pieces.
+func jobStorage(root string, c command) (storage.ClientImplCloser, error) {
+	if !filepath.IsLocal(c.Directory) || strings.HasPrefix(c.Directory, ".") ||
+		strings.ContainsAny(c.Directory, "/\\:") {
+		return nil, errors.New("invalid folder")
+	}
+	dir := filepath.Join(root, c.Directory)
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("folder unavailable")
+	}
+	opts := storage.NewFileClientOpts{ClientBaseDir: dir}
+	if !c.Legacy {
+		opts.FilePathMaker = func(o storage.FilePathMakerOpts) string {
+			if o.Info.IsDir() {
+				return filepath.Join(o.File.BestPath()...)
+			}
+			return o.Info.BestName()
+		}
+	}
+	return storage.NewFileOpts(opts), nil
 }
 
 type counter struct {
@@ -43,6 +71,7 @@ func (a counter) rates(b counter) (int64, int64) {
 }
 
 type job struct {
+	files   storage.ClientImplCloser
 	t       *torrent.Torrent
 	started time.Time
 	active  bool
@@ -156,7 +185,7 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 		return "setup"
 	}
 	defer stack.Close()
-	files := storage.NewFileByInfoHash(root)
+	files := storage.NewFileOpts(storage.NewFileClientOpts{ClientBaseDir: root})
 	defer files.Close()
 	client, err := newTunnel(stack).start(files)
 	if err != nil {
@@ -196,6 +225,7 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 	stop := func(id string) {
 		if j := jobs[id]; j != nil {
 			j.t.Drop()
+			j.files.Close()
 			delete(jobs, id)
 		}
 	}
@@ -220,10 +250,14 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 				stop(c.ID)
 				spec, err := specFor(c)
 				if err == nil {
-					t, _, e := client.AddTorrentSpec(spec)
-					if e == nil {
-						jobs[c.ID] = &job{t: t, started: time.Now()}
-						continue
+					if store, err := jobStorage(root, c); err == nil {
+						spec.Storage = store
+						t, _, e := client.AddTorrentSpec(spec)
+						if e == nil {
+							jobs[c.ID] = &job{t: t, files: store, started: time.Now()}
+							continue
+						}
+						store.Close()
 					}
 				}
 				if out.Encode(event{"event": "failed", "id": c.ID}) != nil {
@@ -240,11 +274,12 @@ func run(args []string, in *bufio.Scanner, out *json.Encoder) string {
 			}
 			for id, j := range jobs {
 				progress, finished := j.report(id, now)
-				if progress != nil && out.Encode(progress) != nil {
-					return ""
-				}
+				// Release file handles before the host moves a finished directory.
 				if finished {
 					stop(id)
+				}
+				if progress != nil && out.Encode(progress) != nil {
+					return ""
 				}
 			}
 		}

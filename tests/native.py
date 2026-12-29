@@ -73,7 +73,8 @@ def exercise(tmp, image, helper, proto, cut=False):
         print(proto, base64.b64encode(config.encode()).decode(), login, sep="\n", file=client.stdin, flush=True)
         wait_for(lambda e: e["event"] == "ready")
         print(proto, "native tunnel ready")
-        cmd = dict(op="start", id=digest, source={"Torrent": base64.b64encode(torrent).decode()})
+        (downloads/"Transfert de test").mkdir(exist_ok=True)
+        cmd = dict(op="start", id=digest, directory="Transfert de test", source={"Torrent": base64.b64encode(torrent).decode()})
         send(**cmd)
         wait_for(lambda e: 0 < e["done"] < len(DATA))
         if cut:
@@ -94,7 +95,7 @@ def exercise(tmp, image, helper, proto, cut=False):
         send(**cmd)
         wait_for(lambda e: any(p["address"] == "10.44.0.1:6881" and p["received"] > 0 for p in e["peers"]))
         wait_for(lambda e: e["finished"])
-        assert (downloads/digest/"test.bin").read_bytes() == DATA
+        assert (downloads/"Transfert de test"/"test.bin").read_bytes() == DATA
         send(op="quit")
         client.wait(timeout=12)
         print(proto, "native transfer, pause and resume verified")

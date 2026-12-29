@@ -11,8 +11,16 @@ pub enum Source {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Command {
-    Start { id: String, source: Source },
-    Stop { id: String },
+    Start {
+        id: String,
+        source: Source,
+        directory: String,
+        #[cfg(windows)]
+        legacy: bool,
+    },
+    Stop {
+        id: String,
+    },
     Ping,
     Quit,
 }

@@ -18,11 +18,34 @@ Sur Windows, le moteur OpenVPN fonctionne dans le processus auxiliaire sans pilo
 1. Quitte toute version déjà ouverte puis lance Rottent.
 2. Clique sur le bouton VPN ou utilise ⌘, pour importer un profil `.ovpn`. Renseigne tes identifiants si le profil en demande. Tu peux cliquer sur **Enregistrer** sans te connecter. **Se connecter** enregistre également les deux champs avant de démarrer la session.
 3. Ajoute un lien magnet avec ⌘N ou un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque le tunnel est prêt.
-4. Les fichiers se trouvent dans `~/Downloads/Rottent/<infohash>/` ou `%USERPROFILE%\Downloads\Rottent\<infohash>\`. L’icône de dossier d’une carte ouvre leur emplacement. Retirer un torrent conserve ses fichiers.
+4. Clique sur **Documents/Rotten** pour voir tous les transferts ou sur le dossier d’une carte pour ouvrir directement les fichiers de ce torrent. Retirer un torrent conserve ses fichiers.
 
 ⌘F filtre la bibliothèque. Le client peut envoyer des morceaux pendant la réception et arrête le partage une fois le torrent terminé. Le moteur attend un identifiant BitTorrent v1 pour les magnets.
 
 Sur Mac, utilise le menu **Fenêtre** pour réduire l’application (⌘M) ou basculer en plein écran (⌃⌘F). ⌘W et ⌘Q quittent Rottent. Sous Windows, les commandes de fenêtre restent en haut à droite.
+
+## Où sont les fichiers ?
+
+Rottent utilise le dossier Documents de ton compte. Les dossiers portent le titre du torrent et les fichiers gardent leurs noms et leur arborescence.
+
+```text
+Documents/
+└── Rotten/
+    ├── En cours/
+    │   └── Linux Mint 22.3/
+    │       └── Linux Mint 22.3.iso
+    ├── Terminés/
+    │   └── Blender 5.0/
+    │       └── Blender 5.0.zip
+    └── Archives/
+        └── Ancien téléchargement/
+```
+
+Un transfert en pause garde son dossier dans **En cours**. Pour un magnet sans titre, le dossier provisoire s’appelle **Téléchargement**. Quand le moteur libère les fichiers, Rottent déplace le dossier dans **Terminés** avec le titre reçu. Un homonyme reçoit un numéro comme **Blender 5.0 (2)**. Les fichiers déjà présents sont conservés.
+
+Au premier lancement après la mise à jour, Rottent déplace les anciens dossiers identifiés par une empreinte BitTorrent depuis `Downloads/Rottent`. Les fichiers dont la carte avait été retirée vont dans **Archives**, créé uniquement si nécessaire. Les autres dossiers ne bougent pas. macOS peut demander l’accès à Téléchargements pour cette migration et à Documents pour la suite. Si les deux dossiers sont sur des volumes distincts ou qu’un fichier est verrouillé, le déplacement peut échouer. La source est conservée. Relance Rottent après avoir résolu le problème. Pour effectuer le classement hors connexion, lance l’exécutable avec `--organize` quand l’application est fermée.
+
+Si Documents est synchronisé avec iCloud ou OneDrive, les fichiers de Rotten peuvent aussi l’être.
 
 ## Reprise automatique
 
@@ -43,7 +66,7 @@ Les fichiers de configuration restent sur ton ordinateur.
 
 Le fichier `vpn.json` contient l’identifiant et le mot de passe **en clair**. Il utilise les permissions Unix `0600` sur macOS et hérite des droits du dossier du profil sur Windows. Un programme exécuté sous ton compte ou une personne ayant accès à tes sauvegardes peut lire ces valeurs. Évite de partager ce fichier.
 
-Les champs sont préremplis uniquement si l’empreinte du profil OpenVPN correspond. Si le fichier `.ovpn` est modifié, les anciens identifiants ne sont pas repris. Après déconnexion, utilise **Effacer** dans le panneau VPN pour supprimer les identifiants tout en gardant le profil. Oublier le profil ou le remplacer par un profil différent supprime également les identifiants.
+Rottent conserve une copie privée `profile.ovpn` à côté de `vpn.json`. Le profil peut contenir des clés privées. Le fichier d’origine est conservé. Pour appliquer un changement du fichier d’origine, importe-le à nouveau. Les champs sont préremplis uniquement si l’empreinte de la copie correspond. Oublier le profil efface la copie privée. Après déconnexion, utilise **Effacer** dans le panneau VPN pour supprimer les identifiants tout en gardant le profil. Oublier le profil ou le remplacer par un profil différent supprime également les identifiants.
 
 Le fichier séparé `library.json` conserve le chemin et l’empreinte du profil, les magnets, les métadonnées des torrents et leur progression. Il peut contenir des URL privées de trackers.
 
@@ -77,11 +100,11 @@ Le workflow [Release](.github/workflows/release.yml) compile les deux plateforme
 
 ```sh
 git push origin main
-git tag v0.4.1
-git push origin v0.4.1
+git tag v0.4.2
+git push origin v0.4.2
 ```
 
-Un tag comme `v0.4.1-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
+Un tag comme `v0.4.2-rc.1` crée une préversion. Le lancement manuel dans [GitHub Actions](https://github.com/AnonMzz/Rottent/actions/workflows/release.yml) produit uniquement les archives de test. La publication sur un tag exige la réussite des deux builds et des tests, puis la vérification des deux ZIP.
 
 ## Construire et vérifier
 

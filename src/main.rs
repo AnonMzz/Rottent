@@ -127,7 +127,7 @@ impl Desk {
 
     fn with_connector(
         folder: Store,
-        library: Library,
+        mut library: Library,
         window: &mut Window,
         cx: &mut Context<Self>,
         connect: impl FnMut(Arc<Profile>, Credentials, PathBuf) -> Engine + 'static,
@@ -145,18 +145,15 @@ impl Desk {
             }
         })
         .detach();
-        let mut message = None;
-        let profile = library
-            .profile
-            .as_ref()
-            .and_then(|path| match Profile::load(path) {
-                Ok(p) => Some(Arc::new(p)),
-                Err(_) => {
-                    message =
-                        Some("Profil VPN indisponible. Importe à nouveau le fichier .ovpn.".into());
-                    None
-                }
-            });
+        let mut message = folder.organize(&mut library).err().map(|e| e.to_string());
+        let profile = match folder.load_profile(&mut library) {
+            Ok(p) => p.map(Arc::new),
+            Err(_) => {
+                message =
+                    Some("Profil VPN indisponible. Importe à nouveau le fichier .ovpn.".into());
+                None
+            }
+        };
         cx.spawn(async move |this, cx| {
             loop {
                 Timer::after(Duration::from_millis(150)).await;
@@ -194,7 +191,8 @@ impl Desk {
             last_save: Instant::now(),
             transition: 0,
         };
-        if desk.profile.is_some()
+        if desk.message.is_none()
+            && desk.profile.is_some()
             && let Err(e) = desk.start_saved_session()
         {
             desk.message = Some(e.to_string());
@@ -219,6 +217,7 @@ impl Desk {
             .profile
             .clone()
             .ok_or_else(|| anyhow::anyhow!("Choisis un profil VPN."))?;
+        self.folder.organize(&mut self.library)?;
         self.folder.ensure_downloads()?;
         self.remember_profile(&login);
         self.engine = Some((self.connector)(
@@ -419,21 +418,26 @@ impl Desk {
                     }
                     engine.ready = true;
                     self.reconnect = None;
-                    for item in self.library.items.iter().filter(|i| i.active()) {
-                        let _ = engine.commands.send(item.start());
+                    for i in 0..self.library.items.len() {
+                        if self.library.items[i].active() {
+                            self.start_item(i);
+                        }
                     }
                     reaction = Some(Mood::Joy);
                 }
                 Event::Progress(progress) => {
-                    if let Some(item) = self
+                    if let Some(i) = self
                         .library
                         .items
-                        .iter_mut()
-                        .find(|i| i.id == progress.id && i.active())
+                        .iter()
+                        .position(|i| i.id == progress.id && i.active())
                     {
-                        item.progress(progress);
-                        if item.finished {
+                        self.library.items[i].progress(progress);
+                        if self.library.items[i].finished {
                             reaction = Some(Mood::Joy);
+                            if let Err(e) = self.folder.finish(&mut self.library, i) {
+                                self.message = Some(e.to_string());
+                            }
                             self.save();
                         }
                     }
@@ -474,15 +478,30 @@ impl Desk {
         self.refresh(reaction, cx);
     }
 
+    fn start_item(&mut self, index: usize) {
+        let Some(engine) = self.engine.as_ref().filter(|e| e.ready) else {
+            return;
+        };
+        match self.folder.start(&mut self.library, index) {
+            Ok(command) => {
+                let _ = engine.commands.send(command);
+            }
+            Err(e) => {
+                self.library.items[index].paused = true;
+                self.library.items[index].failed = true;
+                self.message = Some(e.to_string());
+                self.save();
+            }
+        }
+    }
+
     fn insert(&mut self, item: Item) -> anyhow::Result<()> {
         anyhow::ensure!(
             !self.library.items.iter().any(|i| i.id == item.id),
             "Ce torrent est déjà dans la bibliothèque."
         );
-        if let Some(e) = self.engine.as_ref().filter(|e| e.ready) {
-            let _ = e.commands.send(item.start());
-        }
         self.library.items.insert(0, item);
+        self.start_item(0);
         self.search = false;
         self.filter = Filter::All;
         self.login = None;
@@ -513,6 +532,8 @@ impl Desk {
                             anyhow::anyhow!("Impossible d’effacer les anciens identifiants.")
                         })?;
                     }
+                    self.folder.copy_profile(path, &p)?;
+                    self.library.profile_local = true;
                     self.library.profile_sha256 = Some(p.fingerprint.clone());
                     self.profile = Some(Arc::new(p));
                     self.library.profile = Some(path.clone());
@@ -611,6 +632,12 @@ impl Desk {
                         self.message = Some("Impossible d’effacer les identifiants.".into());
                     } else {
                         if matches!(action, Act::Forget) {
+                            if let Err(e) = self.folder.forget_profile() {
+                                self.message = Some(format!(
+                                    "La copie privée du profil n’a pas pu être effacée. {e}"
+                                ));
+                            }
+                            self.library.profile_local = false;
                             self.profile = None;
                             self.library.profile = None;
                             self.library.profile_sha256 = None;
@@ -667,20 +694,17 @@ impl Desk {
                 item.paused = !item.paused;
                 item.failed = false;
                 item.idle();
-                if let Some(e) = self.engine.as_ref().filter(|e| e.ready) {
-                    let _ = e.commands.send(if item.paused {
-                        Command::Stop {
+                if item.paused {
+                    if let Some(e) = self.engine.as_ref().filter(|e| e.ready) {
+                        let _ = e.commands.send(Command::Stop {
                             id: item.id.clone(),
-                        }
-                    } else {
-                        item.start()
-                    });
-                }
-                reaction = Some(if item.paused {
-                    Mood::Nap
+                        });
+                    }
+                    reaction = Some(Mood::Nap);
                 } else {
-                    Mood::Watching
-                });
+                    self.start_item(i);
+                    reaction = Some(Mood::Watching);
+                }
                 self.save();
             }
             Act::Remove(i) => {
@@ -694,18 +718,12 @@ impl Desk {
                 self.save();
             }
             Act::Open(index) => {
-                if let Err(e) = self.folder.ensure_downloads() {
-                    self.message = Some(e.to_string());
-                } else {
-                    let root = &self.folder.downloads;
-                    let dir = index
-                        .and_then(|i| self.library.items.get(i))
-                        .map(|item| root.join(&item.id));
-                    cx.open_with_system(
-                        dir.as_deref()
-                            .filter(|d| d.is_dir() && !d.is_symlink())
-                            .unwrap_or(root),
-                    );
+                match self
+                    .folder
+                    .open_path(index.and_then(|i| self.library.items.get(i)))
+                {
+                    Ok(dir) => cx.open_with_system(&dir),
+                    Err(e) => self.message = Some(e.to_string()),
                 }
             }
             Act::Dismiss => (),
@@ -763,7 +781,17 @@ fn set_dock_icon() {
 
 fn main() -> anyhow::Result<()> {
     let home = std::env::home_dir().expect("Dossier personnel introuvable");
-    let (store, library) = Store::open(&home)?;
+    let (store, mut library) = Store::open(&home)?;
+    // Offline upgrades use the same exclusive lock and journal as normal startup.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--organize")
+    {
+        store.ensure_downloads()?;
+        store.organize(&mut library)?;
+        store.load_profile(&mut library)?;
+        return Ok(());
+    }
     Application::new().with_assets(Art).run(move |cx| {
         #[cfg(target_os = "macos")]
         set_dock_icon();

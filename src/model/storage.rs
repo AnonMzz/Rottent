@@ -1,0 +1,375 @@
+// The UI owns filesystem names. Engines get only one pre-created directory
+// under "En cours", never a user-controlled absolute path or a completed file.
+use super::{Command, Item, Library, Store, private_dir};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+};
+
+const FINISHED: &str = "Terminés";
+const ARCHIVE: &str = "Archives";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) enum Location {
+    Working(String),
+    Finished(String),
+}
+
+fn valid_name(name: &str) -> bool {
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        base.as_str(),
+        "AUX" | "NUL" | "CON" | "PRN" | "CONIN$" | "CONOUT$"
+    ) || (base.starts_with("COM") || base.starts_with("LPT"))
+        && matches!(
+            &base[3..],
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+        );
+    !reserved
+        && !name.is_empty()
+        && name.len() <= 200
+        && !name.starts_with(['.', ' '])
+        && !name.ends_with(['.', ' '])
+        && !name.contains(illegal)
+}
+
+fn illegal(c: char) -> bool {
+    c.is_control()
+        || "<>:\"/\\|?*".contains(c)
+        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn title(raw: &str) -> String {
+    // Drop a known file extension, but preserve versions such as "Debian 13.2".
+    let raw = raw.trim();
+    let raw = match raw.rsplit_once('.') {
+        Some((stem, ext))
+            if matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "iso"
+                    | "img"
+                    | "dmg"
+                    | "app"
+                    | "pkg"
+                    | "bundle"
+                    | "exe"
+                    | "msi"
+                    | "zip"
+                    | "7z"
+                    | "rar"
+                    | "tar"
+                    | "gz"
+                    | "xz"
+                    | "mp4"
+                    | "m4v"
+                    | "mkv"
+                    | "avi"
+                    | "mov"
+                    | "webm"
+                    | "mp3"
+                    | "flac"
+                    | "wav"
+                    | "ogg"
+                    | "pdf"
+                    | "epub"
+                    | "bin"
+                    | "torrent"
+            ) =>
+        {
+            stem
+        }
+        _ => raw,
+    };
+    let mut name = raw
+        .replace(illegal, " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    name.truncate(name.floor_char_boundary(144));
+    let name = name.trim_matches(['.', ' ']);
+    if !valid_name(name) || name.starts_with("Magnet · ") || hash_name(name) {
+        "Téléchargement".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn hash_name(name: &str) -> bool {
+    name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn directory(path: &Path) -> Result<bool> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_dir() && !meta.is_symlink(),
+        "Dossier de stockage invalide ou lien symbolique."
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Reject junctions and symlinks, but allow ordinary OneDrive placeholders.
+        if meta.file_attributes() & 0x400 != 0 {
+            ensure!(
+                fs::read_link(path).is_err(),
+                "Jonction de stockage refusée."
+            );
+        }
+    }
+    Ok(true)
+}
+
+fn create_dir(path: &Path) -> Result<()> {
+    if !directory(path)? {
+        private_dir(path)?;
+        ensure!(directory(path)?, "Dossier de stockage indisponible.");
+    }
+    Ok(())
+}
+
+fn next_name(parent: &Path, label: &str) -> Result<String> {
+    let base = title(label);
+    for n in 1..=100_000 {
+        let name = if n == 1 {
+            base.clone()
+        } else {
+            format!("{base} ({n})")
+        };
+        // Also count files, broken links and folders outside the library.
+        match fs::symlink_metadata(parent.join(&name)) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(name),
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+    }
+    anyhow::bail!("Trop de dossiers homonymes.")
+}
+
+// A collision between picking the name and renaming must never overwrite
+// another transfer. A cross-volume move fails with the source intact.
+fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let (src, dst) = (wide(from), wide(to));
+        // SAFETY: both paths are NUL-terminated, live UTF-16 buffers. MoveFileW
+        // does not replace an existing destination.
+        if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileW(src.as_ptr(), dst.as_ptr()) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+impl Store {
+    pub fn ensure_downloads(&self) -> Result<()> {
+        create_dir(&self.root)
+            .context("Impossible d’ouvrir Documents/Rotten. Vérifie les autorisations.")?;
+        create_dir(&self.downloads).context("Impossible d’ouvrir Documents/Rotten/En cours.")?;
+        create_dir(&self.root.join(FINISHED))
+            .context("Impossible d’ouvrir Documents/Rotten/Terminés.")
+    }
+
+    fn path(&self, location: &Location) -> Result<PathBuf> {
+        let (parent, name) = match location {
+            Location::Working(n) => (self.downloads.clone(), n),
+            Location::Finished(n) => (self.root.join(FINISHED), n),
+        };
+        ensure!(
+            valid_name(name),
+            "Nom de dossier invalide dans la bibliothèque."
+        );
+        Ok(parent.join(name))
+    }
+
+    pub fn open_path(&self, item: Option<&Item>) -> Result<PathBuf> {
+        self.ensure_downloads()?;
+        if let Some(loc) = item.and_then(|i| i.location.as_ref()) {
+            let path = self.path(loc)?;
+            ensure!(directory(&path)?, "Ce dossier a été déplacé ou supprimé.");
+            return Ok(path);
+        }
+        Ok(self.root.clone())
+    }
+
+    // Save the chosen folder before the engine receives Start. A magnet may
+    // change its display name once metadata arrives, including after a restart.
+    pub fn start(&self, library: &mut Library, index: usize) -> Result<Command> {
+        self.ensure_downloads()?;
+        let item = &library.items[index];
+        ensure!(
+            library.legacy_checked && item.moving_to.is_none(),
+            "Migration incomplète. Vérifie les dossiers puis relance Rottent."
+        );
+        ensure!(!item.finished, "Ce transfert est déjà terminé.");
+        let name = match &item.location {
+            None => {
+                let name = next_name(&self.downloads, &item.name)?;
+                let dir = self.downloads.join(&name);
+                fs::create_dir(&dir)?;
+                library.items[index].location = Some(Location::Working(name.clone()));
+                if let Err(e) = self.save(library) {
+                    library.items[index].location = None;
+                    let _ = fs::remove_dir(dir);
+                    return Err(e);
+                }
+                name
+            }
+            Some(loc @ Location::Working(name)) => {
+                let path = self.path(loc)?;
+                ensure!(
+                    directory(&path)?,
+                    "Dossier en cours introuvable. Restaure-le avant la reprise."
+                );
+                name.clone()
+            }
+            Some(Location::Finished(_)) => anyhow::bail!("Ce transfert est déjà classé."),
+        };
+        let item = &library.items[index];
+        Ok(Command::Start {
+            id: item.id.clone(),
+            source: item.source.clone(),
+            directory: name,
+            #[cfg(windows)]
+            legacy: item.legacy_layout,
+        })
+    }
+
+    fn source_path(&self, item: &Item) -> Result<PathBuf> {
+        match &item.location {
+            Some(loc) => self.path(loc),
+            None => {
+                ensure!(
+                    hash_name(&item.id) && directory(&self.legacy)?,
+                    "Ancien dossier inaccessible."
+                );
+                Ok(self.legacy.join(&item.id))
+            }
+        }
+    }
+
+    // Journal the two sides of the atomic rename in library.json, so a crash
+    // between the filesystem operation and saving the queue is recoverable.
+    fn relocate(&self, library: &mut Library, i: usize) -> Result<()> {
+        self.ensure_downloads()?;
+        let item = &library.items[i];
+        let src = self.source_path(item)?;
+        if let Some(target) = &item.moving_to {
+            let dst = self.path(target)?;
+            if !directory(&src)? {
+                ensure!(directory(&dst)?, "Dossier déplacé introuvable.");
+                let item = &mut library.items[i];
+                item.location = item.moving_to.take();
+                return self.save(library);
+            }
+        }
+        ensure!(directory(&src)?, "Dossier du transfert introuvable.");
+        let to = if item.finished {
+            Location::Finished(next_name(&self.root.join(FINISHED), &item.name)?)
+        } else {
+            Location::Working(next_name(&self.downloads, &item.name)?)
+        };
+        let dst = self.path(&to)?;
+        #[cfg(windows)]
+        if library.items[i].location.is_none() {
+            library.items[i].legacy_layout = true;
+        }
+        library.items[i].moving_to = Some(to);
+        self.save(library)?;
+        move_dir(&src, &dst).context("Déplacement impossible. Les fichiers restent à leur emplacement actuel. Ferme les fichiers ouverts puis relance Rottent.")?;
+        let item = &mut library.items[i];
+        item.location = item.moving_to.take();
+        self.save(library)
+    }
+
+    pub fn finish(&self, library: &mut Library, i: usize) -> Result<()> {
+        ensure!(
+            library.items[i].finished,
+            "Le transfert est encore en cours."
+        );
+        if matches!(library.items[i].location, Some(Location::Working(_))) {
+            self.relocate(library, i)?;
+        }
+        Ok(())
+    }
+
+    pub fn organize(&self, library: &mut Library) -> Result<()> {
+        for i in 0..library.items.len() {
+            if library.items[i].moving_to.is_some() {
+                self.relocate(library, i)?;
+            }
+            if library.items[i].finished {
+                self.finish(library, i)?;
+            }
+        }
+        if library.legacy_checked {
+            return Ok(());
+        }
+        if directory(&self.legacy).context(
+            "Autorise la lecture de Téléchargements pour récupérer tes anciens transferts.",
+        )? {
+            for i in 0..library.items.len() {
+                let item = &library.items[i];
+                if item.location.is_none() && directory(&self.legacy.join(&item.id))? {
+                    self.relocate(library, i)?;
+                }
+            }
+            // Removed cards leave their files on disk. Archive only actual
+            // old hash directories. Never add them back to the download queue.
+            for entry in fs::read_dir(&self.legacy)? {
+                let entry = entry?;
+                let key = entry.file_name().to_string_lossy().into_owned();
+                if !hash_name(&key)
+                    || !entry.file_type()?.is_dir()
+                    || library
+                        .items
+                        .iter()
+                        .any(|i| i.id.eq_ignore_ascii_case(&key))
+                {
+                    continue;
+                }
+                let src = entry.path();
+                if !directory(&src)? {
+                    continue;
+                }
+                let mut children = fs::read_dir(&src)?
+                    .filter_map(|e| e.ok().map(|e| e.file_name()))
+                    .filter(|n| !n.to_string_lossy().starts_with('.'));
+                let one = children.next();
+                let label = one.filter(|_| children.next().is_none());
+                let label = label
+                    .as_deref()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Ancien téléchargement");
+                self.ensure_downloads()?;
+                let archive = self.root.join(ARCHIVE);
+                create_dir(&archive)?;
+                move_dir(&src, &archive.join(next_name(&archive, label)?))?;
+            }
+        }
+        library.legacy_checked = true;
+        self.save(library)
+    }
+}
+
+#[cfg(test)]
+mod tests;

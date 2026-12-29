@@ -1,4 +1,4 @@
-use super::Store;
+use super::{Library, Store};
 use crate::vpn::Profile;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,50 @@ impl Credentials {
 }
 
 impl Store {
+    fn profile_path(&self) -> std::path::PathBuf {
+        self.folder.join("profile.ovpn")
+    }
+
+    pub fn load_profile(&self, library: &mut Library) -> Result<Option<Profile>> {
+        let Some(path) = library.profile.as_ref() else {
+            return Ok(None);
+        };
+        if library.profile_local {
+            return Profile::load(&self.profile_path()).map(Some);
+        }
+        let profile = Profile::load(path)?;
+        // A replaced profile must never silently become the trusted private copy.
+        if library.profile_sha256.as_deref() == Some(&profile.fingerprint) {
+            self.copy_profile(path, &profile)?;
+            library.profile_local = true;
+            self.save(library)?;
+        }
+        Ok(Some(profile))
+    }
+
+    pub fn copy_profile(&self, path: &std::path::Path, profile: &Profile) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+        let bytes = Zeroizing::new(super::read_limited(path, 1024 * 1024)?);
+        ensure!(
+            format!("{:x}", Sha256::digest(&*bytes)) == profile.fingerprint,
+            "Le profil VPN a été modifié pendant l’import."
+        );
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.profile_path())
+            .context("Impossible de conserver une copie privée du profil VPN.")?;
+        Ok(())
+    }
+
+    pub fn forget_profile(&self) -> Result<()> {
+        match fs::remove_file(self.profile_path()) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            other => Ok(other?),
+        }
+    }
+
     pub fn saved_login(&self, profile: &Profile, fingerprint: Option<&str>) -> Result<Credentials> {
         // Older libraries stored the fingerprint only in vpn.json. A replacement
         // profile must not be able to bypass that check by dropping auth-user-pass.
@@ -108,6 +152,38 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn copied_profile_survives_removal_and_rejects_replaced_original() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, mut lib) = Store::open(home.path()).unwrap();
+        let path = home.path().join("demo.ovpn");
+        let text = "remote 192.0.2.1\n<ca>\nca\n</ca>\n";
+        fs::write(&path, text).unwrap();
+        let profile = Profile::load(&path).unwrap();
+        lib.profile = Some(path.clone());
+        lib.profile_sha256 = Some(profile.fingerprint.clone());
+        fs::write(&path, text.replace(".1", ".2")).unwrap();
+        assert!(store.copy_profile(&path, &profile).is_err());
+        assert!(!store.profile_path().exists());
+        fs::write(&path, text).unwrap();
+        store.load_profile(&mut lib).unwrap();
+        assert!(lib.profile_local);
+        #[cfg(unix)]
+        assert_eq!(
+            store.profile_path().metadata().unwrap().mode() & 0o777,
+            0o600
+        );
+        fs::remove_file(&path).unwrap();
+        drop(store);
+        let (store, mut lib) = Store::open(home.path()).unwrap();
+        assert_eq!(
+            store.load_profile(&mut lib).unwrap().unwrap().fingerprint,
+            profile.fingerprint
+        );
+        store.forget_profile().unwrap();
+        assert!(!store.profile_path().exists());
+    }
 
     #[test]
     fn certificate_login_only_reuses_the_selected_profile() {
