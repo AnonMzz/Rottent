@@ -1,0 +1,12 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=700,nosuid,noexec,size=8m tmpfs /run
+mount -t tmpfs -o mode=1777,nosuid,noexec,size=24m tmpfs /tmp
+if [ -c /dev/hvc0 ]; then exec 2>/dev/hvc0; else exec 2>/dev/null; fi
+for module in /modules/*.ko; do insmod "$module"; done
+exec /bin/channel control

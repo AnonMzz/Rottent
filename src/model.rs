@@ -1,0 +1,288 @@
+mod credentials;
+use crate::protocol::{Command, Progress, Source};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, prelude::BASE64_STANDARD};
+pub use credentials::Credentials;
+use librqbit_core::{magnet::Magnet, torrent_metainfo::torrent_from_bytes};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufWriter, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Order {
+    Country,
+    Address,
+    Operator,
+    Received,
+    #[default]
+    Download,
+    Upload,
+}
+
+#[derive(Default)]
+pub struct Card {
+    pub expanded: bool,
+    pub peer_scroll: gpui::ScrollHandle,
+    pub order: Order,
+    pub reverse: bool,
+    pub history: std::collections::VecDeque<u64>,
+    pub previous_ratio: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    pub source: Source,
+    pub paused: bool,
+    pub finished: bool,
+    pub total: u64,
+    pub done: u64,
+    #[serde(skip)]
+    pub failed: bool,
+    #[serde(skip)]
+    pub live: Option<Progress>,
+    #[serde(skip)]
+    pub card: Card,
+}
+
+impl Item {
+    fn new(id: String, name: Option<String>, source: Source, total: u64) -> Self {
+        let name = display_name(name).unwrap_or_else(|| format!("Magnet · {}…", &id[..12]));
+        Self {
+            id,
+            name,
+            source,
+            paused: false,
+            finished: false,
+            total,
+            done: 0,
+            failed: false,
+            live: None,
+            card: Card::default(),
+        }
+    }
+
+    pub fn from_magnet(raw: &str) -> Result<Self> {
+        let raw = raw.trim();
+        ensure!(
+            raw.len() <= 65536 && raw.starts_with("magnet:?"),
+            "Colle un lien qui commence par magnet:?xt=."
+        );
+        let url = url::Url::parse(raw)?;
+        ensure!(
+            !url.query_pairs().any(|(key, _)| key == "so"),
+            "Les magnets avec sélection de fichiers ne sont pas pris en charge."
+        );
+        let m = Magnet::parse(raw).context("Lien magnet incorrect.")?;
+        let id = m
+            .as_id20()
+            .context("Ce magnet doit contenir un hash BitTorrent v1.")?
+            .as_string();
+        Ok(Self::new(id, m.name, Source::Magnet(raw.into()), 0))
+    }
+
+    pub fn from_file(path: &Path) -> Result<Self> {
+        ensure!(
+            path.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("torrent")),
+            "Choisis un fichier .torrent ou .ovpn."
+        );
+        let bytes = read_limited(path, 16 * 1024 * 1024)?;
+        let meta = torrent_from_bytes(&bytes).context("Fichier .torrent illisible.")?;
+        let info = meta.info.data;
+        let size = info.piece_length as u64;
+        let total = match (&info.files, info.length) {
+            (Some(files), None) => files
+                .iter()
+                .try_fold(0u64, |s, f| s.checked_add(f.length))
+                .context("Taille incorrecte.")?,
+            (None, Some(len)) => len,
+            _ => anyhow::bail!("Structure de torrent incorrecte."),
+        };
+        ensure!(
+            size > 0
+                && total > 0
+                && info.pieces.as_ref().len() as u64 == total.div_ceil(size).saturating_mul(20),
+            "Liste de pièces incorrecte."
+        );
+        let validated = info.validate().context("Contenu du torrent invalide.")?;
+        ensure!(
+            !validated.iter_file_details().any(|f| f.attrs().symlink),
+            "Le torrent contient un lien symbolique."
+        );
+        let name = validated
+            .name()
+            .map(|s| s.into_owned())
+            .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()));
+        Ok(Self::new(
+            meta.info_hash.as_string(),
+            name,
+            Source::Torrent(BASE64_STANDARD.encode(&bytes)),
+            total,
+        ))
+    }
+
+    pub fn active(&self) -> bool {
+        !self.paused && !self.finished && !self.failed
+    }
+
+    pub fn start(&self) -> Command {
+        Command::Start {
+            id: self.id.clone(),
+            source: self.source.clone(),
+        }
+    }
+
+    pub fn ratio(&self) -> f32 {
+        if self.total == 0 {
+            0.
+        } else {
+            (self.done as f32 / self.total as f32).min(1.)
+        }
+    }
+
+    pub fn idle(&mut self) {
+        self.live = None;
+        self.card = Card::default();
+    }
+
+    pub fn progress(&mut self, p: Progress) {
+        self.card.previous_ratio = self.ratio();
+        if self.card.history.len() == 36 {
+            self.card.history.pop_front();
+        }
+        self.card.history.push_back(p.download);
+        if let Some(name) = display_name(p.name.clone()) {
+            self.name = name;
+        }
+        self.total = p.total;
+        if !p.checking {
+            self.done = p.done;
+        }
+        self.finished = p.finished;
+        if self.finished {
+            self.idle();
+        } else {
+            self.live = Some(p);
+        }
+    }
+}
+
+fn display_name(name: Option<String>) -> Option<String> {
+    name.map(|n| {
+        n.chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect::<String>()
+    })
+    .filter(|s| !s.trim().is_empty())
+}
+
+pub fn read_limited(path: &Path, max: u64) -> Result<Vec<u8>> {
+    ensure!(path.is_file(), "Fichier introuvable.");
+    let mut data = Vec::new();
+    File::open(path)?.take(max + 1).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= max, "Fichier trop volumineux.");
+    Ok(data)
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct Library {
+    pub items: Vec<Item>,
+    pub profile: Option<PathBuf>,
+    #[serde(default)]
+    pub profile_sha256: Option<String>,
+}
+
+pub struct Store {
+    pub downloads: PathBuf,
+    folder: PathBuf,
+    _lock: File,
+}
+
+impl Store {
+    pub fn open(home: &Path) -> Result<(Self, Library)> {
+        let folder = home.join("Library/Application Support/Rottent");
+        let downloads = home.join("Downloads/Rottent");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(folder.join("lock"))?;
+        lock.try_lock().context("Rottent est déjà ouvert.")?;
+        let path = folder.join("library.json");
+        let library: Library = if path.try_exists()? {
+            serde_json::from_reader(std::io::BufReader::new(File::open(path)?))
+                .context("La bibliothèque est illisible. Le fichier d’origine est conservé.")?
+        } else {
+            Library::default()
+        };
+        ensure!(
+            library
+                .items
+                .iter()
+                .all(|i| i.id.len() == 40 && i.id.bytes().all(|b| b.is_ascii_hexdigit())),
+            "Identifiant de téléchargement incorrect."
+        );
+        Ok((
+            Self {
+                downloads,
+                folder,
+                _lock: lock,
+            },
+            library,
+        ))
+    }
+
+    pub fn ensure_downloads(&self) -> Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.downloads)
+            .context("Impossible de créer le dossier Téléchargements/Rottent.")?;
+        ensure!(
+            !self.downloads.is_symlink(),
+            "Le dossier Rottent ne doit pas être un lien symbolique."
+        );
+        Ok(())
+    }
+
+    pub fn save(&self, library: &Library) -> Result<()> {
+        let tmp = self.folder.join("library.tmp");
+        let mut writer = BufWriter::new(
+            OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .create(true)
+                .mode(0o600)
+                .open(&tmp)?,
+        );
+        serde_json::to_writer(&mut writer, library)?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        fs::rename(tmp, self.folder.join("library.json"))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offline_magnets() {
+        let url = "magnet:?xt=urn:btih:1966fc4eb9eea95a466dc4d1460ceb6d0e63b2bf&dn=Un+test";
+        assert_eq!(Item::from_magnet(url).unwrap().name, "Un test");
+        assert!(Item::from_magnet(&format!("{url}&%73o=0-999999999")).is_err());
+        assert!(Item::from_magnet("https://example.org").is_err());
+        assert!(Item::from_magnet("magnet:?xt=urn:btih:nope").is_err());
+    }
+}

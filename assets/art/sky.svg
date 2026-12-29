@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1152" height="720" viewBox="0 0 1152 720" preserveAspectRatio="none">
+ <defs>
+  <radialGradient id="l"><stop stop-color="#b5acff" stop-opacity=".67"/><stop offset="1" stop-color="#c5beff" stop-opacity="0"/></radialGradient>
+  <radialGradient id="r"><stop stop-color="#d9badd" stop-opacity=".86"/><stop offset="1" stop-color="#ddc8ee" stop-opacity="0"/></radialGradient>
+  <linearGradient id="fade" x2="0" y2="1"><stop offset=".23" stop-color="white" stop-opacity="0"/><stop offset=".74" stop-color="white" stop-opacity=".68"/></linearGradient>
+  <pattern id="grid" width="32" height="28" patternUnits="userSpaceOnUse"><circle cx="16" cy="14" r="2.3" fill="white" opacity=".8"/></pattern>
+  <mask id="f"><rect width="1152" height="720" fill="url(#fade)"/></mask>
+ </defs>
+ <rect width="1152" height="720" fill="#f9faff"/>
+ <ellipse cx="872" cy="675" rx="760" ry="525" fill="url(#r)"/>
+ <ellipse cx="314" cy="641" rx="800" ry="462" fill="url(#l)"/>
+ <rect width="1152" height="720" fill="url(#grid)" mask="url(#f)"/>
+</svg>

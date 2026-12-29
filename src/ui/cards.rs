@@ -1,0 +1,526 @@
+use super::*;
+use crate::{countries, model::Order, protocol::Peer};
+use std::collections::BTreeMap;
+
+fn eta(item: &Item) -> String {
+    let Some(p) = &item.live else {
+        return String::new();
+    };
+    if p.checking || p.download == 0 || p.total <= p.done {
+        return String::new();
+    }
+    let seconds = (p.total - p.done).div_ceil(p.download);
+    let time = match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min", seconds / 60),
+        3600..86400 => format!("{} h {:02}", seconds / 3600, seconds / 60 % 60),
+        _ => format!("{} j {} h", seconds / 86400, seconds / 3600 % 24),
+    };
+    format!("  ·  Fin dans {time}")
+}
+
+fn rate(value: Option<u64>) -> String {
+    value.map_or_else(|| "—".into(), |v| format!("{}/s", bytes(v)))
+}
+
+fn trend(item: &Item) -> impl IntoElement {
+    let samples = item.card.history.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            let peak = samples.iter().copied().max().unwrap_or(0).max(1) as f32;
+            let mut path = PathBuilder::stroke(px(1.7));
+            for (i, speed) in samples.iter().enumerate() {
+                let frac = (36 - samples.len() + i) as f32 / 35.;
+                let xy = point(
+                    bounds.left() + bounds.size.width * frac,
+                    bounds.bottom()
+                        - px(2.)
+                        - (bounds.size.height - px(4.)) * (*speed as f32 / peak),
+                );
+                if i == 0 {
+                    path.move_to(xy);
+                } else {
+                    path.line_to(xy);
+                }
+            }
+            if let Ok(p) = path.build() {
+                w.paint_path(p, rgb(0x937dfa));
+            }
+        },
+    )
+    .w(px(90.))
+    .h(px(20.))
+}
+
+struct Connection<'a> {
+    country: &'static str,
+    network: Option<countries::Network>,
+    peer: &'a Peer,
+}
+
+impl Connection<'_> {
+    fn operator(&self) -> &'static str {
+        self.network
+            .map_or("—", |n| if n.name.is_empty() { "Inconnu" } else { n.name })
+    }
+}
+
+struct Peers<'a> {
+    rows: Vec<Connection<'a>>,
+    groups: Vec<(&'static str, usize)>,
+}
+
+impl<'a> Peers<'a> {
+    fn new(item: &'a Item) -> Self {
+        let mut groups = BTreeMap::new();
+        let mut rows = Vec::new();
+        if let Some(p) = &item.live {
+            for peer in &p.peers {
+                let code = countries::code(peer.address.ip());
+                if !matches!(code, countries::PRIVATE | countries::UNKNOWN) {
+                    *groups.entry(code).or_insert(0usize) += 1;
+                }
+                rows.push(Connection {
+                    country: code,
+                    network: if item.card.expanded {
+                        countries::network(peer.address.ip())
+                    } else {
+                        None
+                    },
+                    peer,
+                });
+            }
+        }
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        groups.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        if item.card.expanded {
+            rows.sort_by(|left, right| {
+                let (a, b) = (left.peer, right.peer);
+                let cmp = match item.card.order {
+                    Order::Country => {
+                        countries::name(left.country).cmp(countries::name(right.country))
+                    }
+                    Order::Operator => left.operator().cmp(right.operator()),
+                    Order::Address => a.address.cmp(&b.address),
+                    Order::Received => b.received.cmp(&a.received),
+                    Order::Download => b.download.cmp(&a.download),
+                    Order::Upload => b.upload.cmp(&a.upload),
+                };
+                let cmp = if item.card.reverse {
+                    cmp.reverse()
+                } else {
+                    cmp
+                };
+                cmp.then_with(|| a.address.cmp(&b.address))
+            });
+        }
+        Self { rows, groups }
+    }
+
+    fn toggle(&self, index: usize, item: &Item, cx: &Context<Desk>) -> Stateful<Div> {
+        let count = self.rows.len();
+        let expanded = item.card.expanded;
+        let n = self.groups.len();
+        let mut title = format!("{count} pair{}", if count > 1 { "s" } else { "" });
+        if n > 0 {
+            title.push_str(&format!("  ·  {n} pays"));
+        }
+        button(cx, ("peers", index), Act::Expand(index))
+            .debug_selector(|| "peers".into())
+            .h(px(31.))
+            .gap(px(7.))
+            .px(px(9.))
+            .rounded(px(8.))
+            .when(expanded, |d| d.bg(rgb(SIDE)))
+            .hover(|s| s.bg(rgb(PALE)))
+            .when(n == 0, |d| d.child(icon("users", 16., DEEP)))
+            .children(
+                self.groups
+                    .iter()
+                    .take(3)
+                    .map(|(code, _)| text(countries::flag(code), 15., INK)),
+            )
+            .child(text(title, 13., DEEP).font_weight(FontWeight::SEMIBOLD))
+            .child(icon(
+                if expanded {
+                    "chevron-up"
+                } else {
+                    "chevron-down"
+                },
+                14.,
+                DEEP,
+            ))
+    }
+
+    fn table(&self, i: usize, item: &Item, cx: &Context<Desk>) -> Div {
+        let mut panel = col()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .bg(rgb(0xfafaff))
+            .px(px(20.))
+            .py(px(12.))
+            .gap(px(6.));
+        if self.rows.is_empty() {
+            return panel.child(text("Aucun pair connecté pour le moment.", 13., SUB).py(px(8.)));
+        }
+        if !self.groups.is_empty() {
+            let mut labels = self
+                .groups
+                .iter()
+                .take(4)
+                .map(|(cc, n)| format!("{} {} ({n})", countries::flag(cc), countries::name(cc)))
+                .collect::<Vec<_>>();
+            if self.groups.len() > 4 {
+                labels.push(format!("+ {} pays", self.groups.len() - 4));
+            }
+            panel = panel.child(
+                text(labels.join("     "), 13., INK)
+                    .debug_selector(|| "peer-countries".into())
+                    .truncate()
+                    .py(px(4.))
+                    .font_weight(FontWeight::MEDIUM),
+            );
+        }
+        let mut headings = row().gap(px(8.)).h(px(26.)).flex_none();
+        for (key, label, width) in [
+            (Order::Country, "Pays estimé", 139.),
+            (Order::Address, "IP et port", 158.),
+            (Order::Operator, "Opérateur", 0.),
+            (Order::Received, "Reçu", 68.),
+            (Order::Download, "Débit reçu", 122.),
+            (Order::Upload, "Débit envoyé", 105.),
+        ] {
+            let selected = item.card.order == key;
+            let color = if selected { DEEP } else { SUB };
+            let is_label = matches!(key, Order::Address | Order::Country | Order::Operator);
+            let asc = is_label != item.card.reverse;
+            headings = headings.child(
+                button(cx, ("sort", i * 8 + key as usize), Act::Sort(i, key))
+                    .debug_selector(|| format!("sort-{label}"))
+                    .gap(px(3.))
+                    .h_full()
+                    .rounded(px(5.))
+                    .when(width == 0., |s| s.flex_1().min_w_0())
+                    .when(width > 0., |s| s.w(px(width)))
+                    .when(is_label, |s| s.justify_start())
+                    .when(!is_label, |s| s.justify_end())
+                    .hover(|s| s.bg(rgb(SIDE)))
+                    .child(text(label, 12., color).font_weight(FontWeight::SEMIBOLD))
+                    .when(selected, |s| {
+                        s.child(icon(
+                            if asc { "arrow-up" } else { "arrow-down" },
+                            13.,
+                            color,
+                        ))
+                    }),
+            );
+        }
+        let fastest = self
+            .rows
+            .iter()
+            .filter_map(|row| row.peer.download)
+            .max()
+            .unwrap_or(0)
+            .max(1);
+        const VISIBLE_ROWS: usize = 4;
+        const ROW_HEIGHT: f32 = 36.;
+        let rows = col()
+            .id(("connections", i))
+            .debug_selector(|| "connections".into())
+            .overflow_hidden()
+            .track_scroll(&item.card.peer_scroll)
+            .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32))
+            .flex_none()
+            .children(self.rows.iter().map(|entry| {
+                let (cc, p) = (entry.country, entry.peer);
+                let key = p.address.to_string();
+                let mut operator = text(entry.operator(), 12.5, INK)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .id(SharedString::from(format!("operator-{key}")));
+                if let Some(network) = entry.network {
+                    let description = format!("{} · AS{}", entry.operator(), network.asn);
+                    operator = operator.tooltip(move |window, cx| {
+                        Tooltip::new(description.clone()).build(window, cx)
+                    });
+                }
+                let flag = countries::flag(cc);
+                let name = countries::name(cc);
+                let portion = p.download.unwrap_or(0) as f32 / fastest as f32;
+                row()
+                    .debug_selector(|| format!("connection-{key}"))
+                    .gap(px(8.))
+                    .hover(|s| s.bg(rgb(SIDE)))
+                    .h(px(ROW_HEIGHT))
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(rgb(0xeeeef7))
+                    .child(
+                        row()
+                            .w(px(139.))
+                            .flex_none()
+                            .id(SharedString::from(format!("country-{key}")))
+                            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                            .gap(px(6.))
+                            .when(!flag.is_empty(), |r| r.child(text(flag, 15., INK)))
+                            .child(text(name, 13., INK).truncate()),
+                    )
+                    .child(
+                        text(key, 12., SUB)
+                            .font_family("Menlo")
+                            .w(px(158.))
+                            .flex_none(),
+                    )
+                    .child(operator)
+                    .child(text(bytes(p.received), 13., SUB).w(px(68.)).text_right())
+                    .child(
+                        row()
+                            .w(px(122.))
+                            .justify_end()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .w(px(30.))
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(rgb(LINE))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(portion))
+                                            .rounded_full()
+                                            .bg(rgb(VIOLET)),
+                                    ),
+                            )
+                            .child(
+                                text(rate(p.download), 13., DEEP)
+                                    .min_w(px(76.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_right(),
+                            ),
+                    )
+                    .child(text(rate(p.upload), 13., SUB).w(px(105.)).text_right())
+            }));
+        let body =
+            div()
+                .relative()
+                .flex_none()
+                .child(rows)
+                .when(self.rows.len() > VISIBLE_ROWS, |body| {
+                    let scroll = item.card.peer_scroll.clone();
+                    // Include the peer scrollbar in the local wheel target.
+                    body.mr(px(-17.))
+                        .pr(px(17.))
+                        .on_scroll_wheel(cx.listener(move |desk, event, window, cx| {
+                            desk.scroll_list(Some(&scroll), event, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .w(px(14.))
+                                .child(
+                                    Scrollbar::vertical(&item.card.peer_scroll)
+                                        .id(("peers-scroll", i))
+                                        .scrollbar_show(ScrollbarShow::Always),
+                                ),
+                        )
+                });
+        panel.child(headings).child(body)
+    }
+}
+
+impl Desk {
+    pub(super) fn item(&self, i: usize, item: &Item, cx: &Context<Self>) -> Div {
+        let live = item.live.as_ref();
+        let active = item.active() && self.online();
+        let peers = Peers::new(item);
+        let checking = live.is_some_and(|p| p.checking);
+        let ratio = item.ratio();
+        let color = if item.finished {
+            GREEN
+        } else if active {
+            VIOLET
+        } else {
+            SUB
+        };
+        let glyph = if item.finished {
+            "done"
+        } else if item.failed {
+            "alert"
+        } else if item.paused {
+            "pause"
+        } else if !active {
+            "lock"
+        } else {
+            "download"
+        };
+        let status = if item.finished {
+            "Terminé"
+        } else if item.failed {
+            "Échec du transfert"
+        } else if item.paused {
+            "En pause"
+        } else if !active {
+            "En attente du VPN"
+        } else if checking {
+            "Vérification…"
+        } else if live.is_none() {
+            "Recherche des métadonnées…"
+        } else if peers.rows.is_empty() {
+            "Recherche de pairs…"
+        } else {
+            "Téléchargement"
+        };
+        let mut subtitle = status.to_owned();
+        if item.total > 0 {
+            let amount = if item.finished {
+                bytes(item.total)
+            } else {
+                format!("{} sur {}", bytes(item.done), bytes(item.total))
+            };
+            subtitle.push_str(&format!("  ·  {amount}{}", eta(item)));
+        }
+        let heading = row()
+            .gap(px(13.))
+            .child(
+                row()
+                    .size(px(40.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded(px(12.))
+                    .bg(rgb(if item.finished {
+                        MINT
+                    } else if active {
+                        PALE
+                    } else {
+                        SIDE
+                    }))
+                    .child(icon(glyph, 20., color)),
+            )
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(3.))
+                    .child(
+                        text(item.name.clone(), 16., INK)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .child(text(subtitle, 13., SUB).truncate()),
+            )
+            .when(item.total > 0, |d| {
+                let pct = if item.finished {
+                    "100 %".to_string()
+                } else {
+                    format!("{:.1} %", (ratio * 100.).min(99.9)).replace('.', ",")
+                };
+                d.child(text(pct, 19., color).font_weight(FontWeight::SEMIBOLD))
+            })
+            .child(div().w(px(1.)).h(px(25.)).bg(rgb(LINE)))
+            .child(
+                row()
+                    .gap(px(3.))
+                    .when(!item.finished, |r| {
+                        r.child(tool(
+                            cx,
+                            ("toggle", i),
+                            if item.paused { "play" } else { "pause" },
+                            if item.paused {
+                                "Reprendre"
+                            } else {
+                                "Mettre en pause"
+                            },
+                            Act::Toggle(i),
+                        ))
+                    })
+                    .child(tool(
+                        cx,
+                        ("open", i),
+                        "folder-open",
+                        "Voir dans le Finder",
+                        Act::Open(Some(i)),
+                    ))
+                    .child(tool(
+                        cx,
+                        ("remove", i),
+                        "bin",
+                        "Retirer de la file et conserver les fichiers",
+                        Act::Remove(i),
+                    )),
+            );
+        let bar = div().h_full().rounded_full().bg(rgb(color));
+        let fill = if active && (live.is_none() || checking) {
+            bar.w(relative(0.22))
+                .with_animation(
+                    ("scan", i),
+                    Animation::new(Duration::from_millis(1500)).repeat(),
+                    |d, t| {
+                        d.relative()
+                            .left(relative(0.39 - 0.39 * (t * std::f32::consts::TAU).cos()))
+                    },
+                )
+                .into_any_element()
+        } else if active && ratio > item.card.previous_ratio {
+            let from = item.card.previous_ratio;
+            bar.with_animation(
+                SharedString::from(format!("{}-{}", item.id, item.done)),
+                Animation::new(Duration::from_millis(520)),
+                move |d, t| d.w(relative(from + (ratio - from) * (1. - (1. - t).powi(2)))),
+            )
+            .into_any_element()
+        } else {
+            bar.w(relative(ratio)).into_any_element()
+        };
+        let content = col()
+            .px(px(20.))
+            .pt(px(18.))
+            .pb(px(if active { 12. } else { 18. }))
+            .gap(px(13.))
+            .child(heading)
+            .when(!item.finished, |d| {
+                d.child(
+                    div()
+                        .h(px(7.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(rgb(0xebe9f7))
+                        .overflow_hidden()
+                        .child(fill),
+                )
+            })
+            .when(active, |d| {
+                d.child(
+                    row()
+                        .gap(px(7.))
+                        .child(icon("arrow-down", 17., VIOLET))
+                        .child(
+                            text(rate(live.map(|p| p.download)), 14., DEEP)
+                                .font_weight(FontWeight::SEMIBOLD),
+                        )
+                        .when(item.card.history.len() >= 2, |r| r.child(trend(item)))
+                        .child(div().w(px(9.)))
+                        .child(icon("arrow-up", 16., SUB))
+                        .child(text(rate(live.map(|p| p.upload)), 13., SUB))
+                        .child(div().flex_1())
+                        .child(peers.toggle(i, item, cx)),
+                )
+            });
+        col()
+            .flex_none()
+            .overflow_hidden()
+            .bg(rgb(WHITE))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(rgb(if item.card.expanded { 0xc8bcff } else { LINE }))
+            .child(content)
+            .when(active && item.card.expanded, |d| {
+                d.child(appear(peers.table(i, item, cx), ("expanded", i), -14.))
+            })
+    }
+}

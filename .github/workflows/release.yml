@@ -1,0 +1,23 @@
+name: Release
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup default stable && rustc -V
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: desktop-${{ matrix.os }}-deps-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --locked --release -p gpui -p gpui-component -p gpui-component-assets -p librqbit-core -p rust-embed

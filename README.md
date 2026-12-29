@@ -1,0 +1,78 @@
+# Rottent
+
+Client BitTorrent en Rust et GPUI pour Mac Apple Silicon. Rottent embarque son moteur de transfert, OpenVPN et un environnement Linux isolé. L’application fonctionne sans Docker et ne nécessite aucune installation de serveur VPN sur le Mac.
+
+## Démarrer
+
+1. Ouvre `dist/Rottent.app`. Si une ancienne version est ouverte, quitte-la avec ⌘Q avant de relancer.
+2. Clique sur le bouton VPN ou utilise ⌘, pour importer un profil `.ovpn`. Renseigne tes identifiants si le profil en demande. Tu peux cliquer sur **Enregistrer** sans te connecter. **Se connecter** enregistre également les deux champs avant de démarrer la session.
+3. Ajoute un lien magnet avec ⌘N ou un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque le tunnel est prêt.
+4. Les fichiers se trouvent dans `~/Downloads/Rottent/<infohash>/`. L’icône de dossier d’une carte ouvre leur emplacement. Retirer un torrent conserve ses fichiers.
+
+⌘F filtre la bibliothèque. Le client peut envoyer des morceaux pendant la réception et arrête le partage une fois le torrent terminé. Le moteur attend un identifiant BitTorrent v1 pour les magnets.
+
+## Reprise automatique
+
+À chaque ouverture, Rottent tente une connexion au dernier profil OpenVPN importé avec les identifiants enregistrés, si le profil en demande. Une fois le tunnel prêt, le moteur vérifie les morceaux présents sur le disque et reprend les téléchargements en cours ou en attente. Les torrents terminés ou en pause restent tels quels.
+
+Si le VPN se coupe pendant un téléchargement, Rottent bloque les transferts et tente de rétablir le tunnel avec le même profil. Le premier essai démarre 2 secondes après la détection de la coupure. Après chaque échec réseau, le délai double jusqu’à 60 secondes entre les essais. Le bouton VPN indique le temps restant. Dans le panneau VPN, tu peux choisir **Réessayer maintenant** ou **Annuler**.
+
+Quand le tunnel est de nouveau prêt, Rottent vérifie les morceaux déjà reçus et reprend les torrents encore actifs. Tu peux modifier la file pendant la coupure. Les torrents en pause, supprimés ou terminés ne redémarrent pas.
+
+Les essais automatiques après coupure concernent une session établie avec au moins un téléchargement actif. Une première connexion qui échoue, des identifiants manquants ou refusés, un certificat rejeté ou un problème d’isolation demandent ton intervention dans le panneau VPN. Les transferts restent alors bloqués. Après une déconnexion manuelle, la prochaine tentative automatique aura lieu à la prochaine ouverture de Rottent.
+
+## Identifiants
+
+L’identifiant et le mot de passe sont stockés **en clair** dans `~/Library/Application Support/Rottent/vpn.json`. Le fichier a les permissions Unix `0600`. Un processus qui s’exécute sous ton compte ou une personne ayant accès à tes sauvegardes peut lire ces valeurs. Évite de partager ce fichier.
+
+Les champs sont préremplis uniquement si l’empreinte du profil OpenVPN correspond. Si le fichier `.ovpn` est modifié, les anciens identifiants ne sont pas repris. Après déconnexion, utilise **Effacer** dans le panneau VPN pour supprimer les identifiants tout en gardant le profil. Oublier le profil ou le remplacer par un profil différent supprime également les identifiants.
+
+Le fichier séparé `~/Library/Application Support/Rottent/library.json` conserve le chemin et l’empreinte du profil, les magnets, les métadonnées des torrents et leur progression. Il peut contenir des URL privées de trackers.
+
+## Lire une carte
+
+La courbe retrace le débit reçu récemment. Le temps restant est une estimation calculée à partir des octets restants et du débit courant. Clique sur le nombre de pairs pour ouvrir ou fermer le tableau.
+
+- Les principaux pays sont regroupés par nombre de connexions. Les adresses privées et non localisées sont indiquées à part et exclues du nombre de pays.
+- Chaque colonne permet de trier le tableau. Clique à nouveau pour inverser le sens. Survole le nom de l’opérateur pour voir son nom complet et son numéro de système autonome (ASN).
+- Le débit reçu indique ce que ce pair envoie à Rottent. Le débit envoyé indique ce que Rottent lui transmet. Les compteurs sont échantillonnés toutes les 750 ms et lissés sur environ trois secondes. Un tiret indique une mesure indisponible.
+- Fais défiler les torrents depuis la carte, le résumé des pays, les titres des colonnes ou la barre à droite. Au-delà de quatre pairs, seules les lignes du tableau ont leur propre défilement. Un geste commencé sur la carte continue de déplacer la bibliothèque quand le tableau passe sous le pointeur.
+
+Le pays et l’opérateur sont estimés localement à partir des bases IPv4 [user-country et origin-asn de sapics](https://github.com/sapics/ip-location-db) sous [licence PDDL 1.0](https://opendatacommons.org/licenses/pddl/1-0/). Ils décrivent le réseau de l’adresse visible, qui peut appartenir à un hébergeur ou à un VPN. Il n’y a aucun appel à un service de géolocalisation lors des transferts. Les relevés de pairs restent en mémoire.
+
+Moka est dessiné en temps réel dans `src/moka.rs`. Passe le pointeur sur lui pour le voir baisser ses lunettes ou clique dessus pour le faire réagir.
+
+## Portée du VPN
+
+Le coupe-circuit concerne le moteur BitTorrent de Rottent. Les autres applications du Mac conservent leur connexion habituelle. Les pairs voient l’adresse de sortie utilisée par le VPN.
+
+- Utilise un profil autonome OpenVPN TUN, IPv4, TCP ou UDP, avec un bloc `<ca>`. Les clés et certificats doivent être intégrés. Les scripts, les fichiers de clés externes et certaines options avancées ne sont pas pris en charge.
+- Rottent retient le premier serveur `remote`. Si le profil contient un nom de domaine, macOS le résout avant le tunnel. Un profil avec une adresse IPv4 explicite évite cette résolution.
+- À la connexion, un auxiliaire Swift utilise le [framework Virtualization d’Apple](https://developer.apple.com/documentation/virtualization) pour démarrer une machine Linux temporaire avec deux processeurs virtuels et 512 Mio de mémoire. Elle n’a aucune carte réseau virtuelle. Seul le dossier de téléchargement est partagé. Les paramètres et secrets de connexion transitent par un canal virtio privé et sont placés en mémoire dans la machine temporaire.
+- Un second canal virtio relaie les paquets OpenVPN vers une adresse IPv4, un port et un protocole choisis avant le démarrage. La machine invitée ne choisit pas d’autre destination. Son pare-feu nftables réserve la boucle locale aux processus privilégiés. Le moteur BitTorrent s’exécute sans privilèges après validation du tunnel. Sa seule sortie IP autorisée est `tun0`. IPv6 est désactivé sur les interfaces. Le DNS du moteur utilise `1.1.1.1` via ce tunnel.
+- À la perte de la connexion, les transferts s’interrompent. Aucun mode direct n’est prévu. Le test local vérifie une coupure simulée et ne garantit pas tous les scénarios de défaillance.
+
+## Construire et vérifier
+
+Sur un Mac Apple Silicon, installe Rust stable récent avec rustup, Xcode et Python 3. La compilation utilise le compilateur Swift et les outils de signature Apple. Le premier lancement du script télécharge Zig et des paquets Alpine Linux dont les empreintes sont vérifiées. Ils sont mis en cache sous `target/native`. La reconstruction ne nécessite pas Docker. L’application produite est signée localement.
+
+```sh
+rustup target add aarch64-unknown-linux-musl
+scripts/package.sh
+open dist/Rottent.app
+```
+
+Lance les tests après la construction. Les tests GPUI rouvrent une bibliothèque temporaire et vérifient que seuls les transferts actifs démarrent après confirmation du tunnel.
+
+Le test réseau nécessite OpenSSL et utilise l’auxiliaire signé du paquet macOS. Il démarre un deuxième environnement temporaire qui contient un serveur OpenVPN, un tracker et un pair locaux, avec des certificats et des identifiants de test. Il vérifie l’authentification, les débits et l’intégrité du fichier. En TCP, il redémarre le moteur pendant le téléchargement. Le pair ne propose ensuite que les morceaux manquants pour vérifier la réutilisation des données sur disque. En UDP, le script lance aussi le test GPUI de reconnexion, ignoré par un simple `cargo test`. Une sonde de test coupe `tun0` en plein transfert et contrôle le blocage des sorties directes. GPUI attend ensuite le nouveau tunnel et reprend la file avec le moteur du paquet macOS. La sonde est absente de l’application livrée.
+
+```sh
+tests/run.sh
+cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --check
+cargo fmt --manifest-path worker/Cargo.toml --check
+```
+
+Les tables géographiques sont intégrées à la compilation. Pour actualiser leur instantané, exécute `python3 scripts/countries.py` puis `python3 scripts/networks.py`, vérifie les empreintes des sources enregistrées sous `data/` et reconstruis l’application.
+
+Interface réalisée avec [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui), [GPUI Component et ses icônes](https://github.com/longbridge/gpui-component). Le moteur utilise [librqbit](https://github.com/ikatson/rqbit) et [OpenVPN](https://github.com/OpenVPN/openvpn).

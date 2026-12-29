@@ -1,0 +1,175 @@
+use super::Store;
+use crate::vpn::Profile;
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+};
+use zeroize::Zeroizing;
+
+const FILE: &str = "vpn.json";
+
+#[derive(Serialize, Deserialize)]
+pub struct Credentials {
+    pub profile_sha256: String,
+    pub username: String,
+    pub password: Zeroizing<String>,
+}
+
+impl Credentials {
+    pub fn empty(profile: &Profile) -> Self {
+        Self {
+            profile_sha256: profile.fingerprint.clone(),
+            username: String::new(),
+            password: Zeroizing::new(String::new()),
+        }
+    }
+}
+
+impl Store {
+    pub fn saved_login(&self, profile: &Profile, fingerprint: Option<&str>) -> Result<Credentials> {
+        // Older libraries stored the fingerprint only in vpn.json. A replacement
+        // profile must not be able to bypass that check by dropping auth-user-pass.
+        ensure!(
+            fingerprint.is_none_or(|saved| saved == profile.fingerprint)
+                && (profile.auth
+                    || fingerprint.is_some()
+                    || !self.folder.join(FILE).try_exists()?),
+            "Le profil VPN a changé. Vérifie le fichier .ovpn avant de te connecter."
+        );
+        if !profile.auth {
+            return Ok(Credentials::empty(profile));
+        }
+        self.credentials(profile)
+            .context("Impossible de lire vpn.json. Vérifie les identifiants dans le panneau VPN.")?
+            .context("Enregistre tes identifiants dans le panneau VPN pour activer la connexion automatique.")
+    }
+
+    pub fn credentials(&self, profile: &Profile) -> Result<Option<Credentials>> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.folder.join(FILE))
+        {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            other => other?,
+        };
+        let meta = file.metadata()?;
+        ensure!(
+            meta.is_file() && meta.nlink() == 1 && meta.mode() & 0o077 == 0,
+            "Permissions incorrectes pour vpn.json."
+        );
+        let mut bytes = Zeroizing::new(Vec::new());
+        file.take(8193).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 8192, "Configuration VPN trop volumineuse.");
+        let record: Credentials =
+            serde_json::from_slice(&bytes).context("Fichier vpn.json illisible.")?;
+        if profile.fingerprint != record.profile_sha256 || !profile.auth {
+            return Ok(None);
+        }
+        Profile::validate_login(&record.username, &record.password)?;
+        Ok(Some(record))
+    }
+
+    pub fn save_credentials(&self, credentials: &Credentials) -> Result<()> {
+        Profile::validate_login(&credentials.username, &credentials.password)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.folder)?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))?;
+        serde_json::to_writer_pretty(tmp.as_file_mut(), credentials)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(self.folder.join(FILE))?;
+        Ok(())
+    }
+
+    pub fn forget_credentials(&self) -> Result<()> {
+        match fs::remove_file(self.folder.join(FILE)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn certificate_login_only_reuses_the_selected_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let (store, _) = Store::open(home.path()).unwrap();
+        let path = home.path().join("cert.ovpn");
+        fs::write(
+            &path,
+            "remote 192.0.2.1\n<ca>\nca\n</ca>\n<cert>\ncert\n</cert>\n<key>\nkey\n</key>\n",
+        )
+        .unwrap();
+        let profile = Profile::load(&path).unwrap();
+        let login = store
+            .saved_login(&profile, Some(&profile.fingerprint))
+            .unwrap();
+        assert!(login.username.is_empty() && login.password.is_empty());
+        assert!(store.saved_login(&profile, None).is_ok());
+        assert!(store.saved_login(&profile, Some("old")).is_err());
+        store
+            .save_credentials(&Credentials {
+                profile_sha256: "old".into(),
+                username: "test".into(),
+                password: Zeroizing::new("fixture".into()),
+            })
+            .unwrap();
+        assert!(store.saved_login(&profile, None).is_err());
+    }
+
+    #[test]
+    fn credentials_are_private_and_bound_to_the_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join("test.ovpn");
+        let load = |host: &str| {
+            fs::write(
+                &profile,
+                format!("remote {host}\nauth-user-pass\n<ca>\ntest\n</ca>\n"),
+            )
+            .unwrap();
+            Profile::load(&profile).unwrap()
+        };
+        let first = load("192.0.2.1");
+        let credentials = Credentials {
+            profile_sha256: first.fingerprint.clone(),
+            username: "test".into(),
+            password: Zeroizing::new(" p@ss \"test\" ".into()),
+        };
+        let (store, _) = Store::open(home.path()).unwrap();
+        store.save_credentials(&credentials).unwrap();
+        drop(store);
+        let (store, _) = Store::open(home.path()).unwrap();
+        let path = store.folder.join(FILE);
+        assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            store.credentials(&first).unwrap().unwrap().password,
+            credentials.password
+        );
+        let second = load("192.0.2.3");
+        assert!(store.credentials(&second).unwrap().is_none());
+        assert!(store.saved_login(&second, None).is_err());
+        assert!(
+            store
+                .saved_login(&second, Some(&first.fingerprint))
+                .is_err()
+        );
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(store.credentials(&first).is_err());
+        assert!(store.saved_login(&first, None).is_err());
+        store.forget_credentials().unwrap();
+        symlink(&profile, &path).unwrap();
+        assert!(store.credentials(&first).is_err());
+        store.save_credentials(&credentials).unwrap();
+        assert!(!path.is_symlink());
+        assert!(fs::read_to_string(&profile).unwrap().starts_with("remote "));
+        store.forget_credentials().unwrap();
+        assert!(!path.exists());
+    }
+}

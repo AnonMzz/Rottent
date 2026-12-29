@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleName</key><string>Rottent</string>
+  <key>CFBundleIdentifier</key><string>com.rottent.desktop</string>
+  <key>CFBundleExecutable</key><string>Rottent</string>
+  <key>CFBundleIconFile</key><string>Moka.icns</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.3.3</string>
+  <key>CFBundleVersion</key><string>8</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSDownloadsFolderUsageDescription</key><string>Rottent enregistre les transferts dans Téléchargements/Rottent.</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>

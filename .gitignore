@@ -1,0 +1,17 @@
+/target/
+/worker/target/
+/dist/
+.DS_Store
+*.torrent
+*.ovpn
+*.pem
+*.key
+.env
+__pycache__/
+vpn.json
+library.json
+library.tmp
+*.crt
+*.p12
+*.pfx
+.env.*
