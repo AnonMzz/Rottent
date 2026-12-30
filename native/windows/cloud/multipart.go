@@ -153,9 +153,16 @@ type receipt struct {
 	err error
 }
 
-// Two bounded buffers overlap torrent reads with PUTs and S3 round trips.
-// For very large parts, stream directly. Acknowledge only a contiguous prefix,
-// even if the second request finishes before the first.
+// Bound buffered payloads per transfer to 32 MiB plus encryption overhead.
+// Larger parts still stream from the torrent, even for multi-terabyte files.
+const maxPartUploads = 4
+
+func (u *multipart) parallelism() int {
+	return min(maxPartUploads, max(1, int((32<<20)/u.stride)))
+}
+
+// Return the buffer as soon as its PUT finishes. Only the receipts wait for
+// earlier parts, so a slow request can't leave the other connections idle.
 func (u *multipart) upload(ctx context.Context, stop context.CancelCauseFunc, src io.Reader, ack func(int, string)) (err error) {
 	if !u.keep {
 		defer func() {
@@ -178,17 +185,17 @@ func (u *multipart) upload(ctx context.Context, stop context.CancelCauseFunc, sr
 		}
 		return receipt{tag, e}
 	}
-	accept := func(r receipt) error {
-		if r.err != nil {
-			return r.err
-		}
+	accept := func(tag string) {
 		next := len(parts) + 1
-		parts = append(parts, minio.CompletePart{PartNumber: next, ETag: r.tag})
-		ack(next, r.tag)
-		return nil
+		parts = append(parts, minio.CompletePart{PartNumber: next, ETag: tag})
+		ack(next, tag)
 	}
-	var buffers [2][]byte
-	var slots [2]chan struct{}
+	parallel := u.parallelism()
+	free := make(chan []byte, parallel)
+	allocated := 0
+	// Bound out-of-order work as well as RAM. If a PUT stalls, a restart
+	// will only need to replay a small number of unconfirmed parts.
+	pending := make(chan struct{}, 2*parallel)
 	var previous chan struct{}
 	// Serialize receipt delivery, not network requests. Save the first
 	// receipt immediately, even when the next torrent read is blocked.
@@ -204,10 +211,6 @@ func (u *multipart) upload(ctx context.Context, stop context.CancelCauseFunc, sr
 		}
 	}()
 	for i := len(parts); i < u.count(); i++ {
-		slot := i % len(buffers)
-		if slots[slot] != nil {
-			<-slots[slot]
-		}
 		if e := context.Cause(ctx); e != nil {
 			return e
 		}
@@ -218,34 +221,56 @@ func (u *multipart) upload(ctx context.Context, stop context.CancelCauseFunc, sr
 				return err
 			}
 		}
-		if u.stride > chunk {
-			if e := accept(put(i, body)); e != nil {
-				return e
+		if parallel == 1 {
+			result := put(i, body)
+			if result.err != nil {
+				return result.err
 			}
+			accept(result.tag)
 			continue
 		}
-		n := u.encoded(i)
-		if int64(cap(buffers[slot])) < n {
-			buffers[slot] = make([]byte, n)
+		select {
+		case pending <- struct{}{}:
+		case <-ctx.Done():
+			return context.Cause(ctx)
 		}
-		b := buffers[slot][:n]
+		var b []byte
+		// Prefer a returned buffer over allocating another one when the
+		// torrent is slower than S3. Only the final part can be shorter.
+		select {
+		case b = <-free:
+		default:
+			if allocated < parallel {
+				b = make([]byte, u.encoded(i))
+				allocated++
+			} else {
+				select {
+				case b = <-free:
+				case <-ctx.Done():
+					return context.Cause(ctx)
+				}
+			}
+		}
+		b = b[:u.encoded(i)]
 		if _, e := io.ReadFull(body, b); e != nil {
 			return e
 		}
 		prior, ready := previous, make(chan struct{})
-		previous, slots[slot] = ready, ready
+		previous = ready
 		go func() {
 			defer close(ready)
 			result := put(i, bytes.NewReader(b))
+			if result.err != nil {
+				stop(result.err)
+			}
+			free <- b
 			if prior != nil {
 				<-prior
 			}
-			if len(parts) != i {
-				return
+			if ctx.Err() == nil && len(parts) == i {
+				accept(result.tag)
 			}
-			if e := accept(result); e != nil {
-				stop(e)
-			}
+			<-pending
 		}()
 	}
 	if previous != nil {

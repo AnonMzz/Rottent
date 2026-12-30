@@ -30,8 +30,8 @@ final class UploadGate {
     var streamBudget: Int {
         lock.lock()
         defer { lock.unlock() }
-        // Two concurrent multipart requests per job, plus room for retries.
-        return 8 + 2 * targets.count
+        // Match cloud.maxPartUploads and leave room for retries.
+        return 8 + 4 * targets.count
     }
 
     // A movie and a multipart upload can be active together. Pin each

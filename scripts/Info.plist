@@ -6,8 +6,8 @@
   <key>CFBundleExecutable</key><string>Rottent</string>
   <key>CFBundleIconFile</key><string>Moka.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.4.9</string>
-  <key>CFBundleVersion</key><string>27</string>
+  <key>CFBundleShortVersionString</key><string>0.4.10</string>
+  <key>CFBundleVersion</key><string>29</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSDownloadsFolderUsageDescription</key><string>Rottent récupère vos anciens transferts et votre profil VPN lors de la mise à jour.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Rottent range vos transferts en cours et terminés dans Documents/Rotten.</string>

@@ -62,7 +62,7 @@ func (q Task) Transport(session, direct Dialer) *http.Transport {
 			dial = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("missing S3 route") }
 		}
 	}
-	return &http.Transport{DialContext: dial}
+	return &http.Transport{DialContext: dial, MaxIdleConnsPerHost: maxPartUploads}
 }
 
 func Run(ctx context.Context, task Task, client *torrent.Client, transport *http.Transport, root string, send emit) {

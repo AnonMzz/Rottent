@@ -94,10 +94,10 @@ func TestWindowPressure(t *testing.T) {
 }
 
 func TestPrefetchBeforeNextRead(t *testing.T) {
-	// Six pieces, four in the 32 MiB window. Simulate an S3 writer that
+	// Ten pieces, eight in the 64 MiB window. Simulate an S3 writer that
 	// consumes one complete part and then blocks waiting for a receipt.
 	const size = 8 << 20
-	info := metainfo.Info{Name: "test", PieceLength: size, Length: 6 * size, Pieces: make([]byte, 6*20)}
+	info := metainfo.Info{Name: "test", PieceLength: size, Length: 10 * size, Pieces: make([]byte, 10*20)}
 	raw, err := bencode.Marshal(info)
 	if err != nil {
 		t.Fatal(err)
@@ -117,16 +117,30 @@ func TestPrefetchBeforeNextRead(t *testing.T) {
 	m.mu.Lock()
 	first := m.at(0)
 	first.data, first.complete = make([]byte, size), true
+	first.data[1] = 123
 	close(first.ready)
 	m.mu.Unlock()
 	r := stream{ctx: t.Context(), t: tr, m: m}
 	if _, err := io.CopyN(io.Discard, &r, size); err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []torrent.PiecePriority{torrent.PiecePriorityNow, torrent.PiecePriorityNext, torrent.PiecePriorityHigh, torrent.PiecePriorityNormal, torrent.PiecePriorityNone} {
+	for i, want := range []torrent.PiecePriority{
+		torrent.PiecePriorityNow, torrent.PiecePriorityNext, torrent.PiecePriorityHigh,
+		torrent.PiecePriorityNormal, torrent.PiecePriorityNormal, torrent.PiecePriorityNormal,
+		torrent.PiecePriorityNormal, torrent.PiecePriorityNormal, torrent.PiecePriorityNone,
+	} {
 		if got := tr.Piece(i + 1).State().Priority; got != want {
 			t.Errorf("piece %d priority %d, want %d", i+1, got, want)
 		}
+	}
+	next := piece{m, info.Piece(8)}
+	if _, err := next.WriteAt([]byte{7}, 0); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if buf := m.slots[8].data; &buf[0] != &first.data[0] || buf[0] != 7 || buf[1] != 0 || m.spare != nil {
+		t.Error("consumed piece was not cleared and reused")
 	}
 }
 
@@ -486,6 +500,21 @@ func TestResumeAfterRestart(t *testing.T) {
 			if run(2) == nil || len(saved.ETags) != 2 || !rates {
 				t.Fatalf("expected interruption with rates, got %d receipts, rates %t", len(saved.ETags), rates)
 			}
+			// Later PUTs can already be on the server when we pause. Only
+			// parts 1 and 2 have durable receipts. Replay 3 and 4 exactly once.
+			b.mu.Lock()
+			beforeResume := len(b.puts)
+			seen := make(map[int]bool)
+			for _, n := range b.puts {
+				if n < 1 || n > 4 || seen[n] {
+					t.Errorf("unexpected requests before resume: %v", b.puts)
+				}
+				seen[n] = true
+			}
+			if !seen[1] || !seen[2] {
+				t.Errorf("missing confirmed parts before resume: %v", b.puts)
+			}
+			b.mu.Unlock()
 			serialized, _ := json.Marshal(saved)
 			if bytes.Contains(serialized, []byte("chosen")) || bytes.Contains(serialized, []byte("movie.bin")) {
 				t.Fatal("private data in checkpoint")
@@ -521,10 +550,10 @@ func TestResumeAfterRestart(t *testing.T) {
 			b.mu.Lock()
 			data := b.objects[key]
 			counts := make(map[int]int)
-			for _, n := range b.puts {
+			for _, n := range b.puts[beforeResume:] {
 				counts[n]++
 			}
-			if b.aborted || b.starts != 1 || counts[1] != 1 || counts[2] != 1 || counts[3] < 1 || counts[4] != 1 {
+			if b.aborted || b.starts != 1 || len(counts) != 2 || counts[3] != 1 || counts[4] != 1 {
 				t.Errorf("unexpected requests %v starts %d abort %t", b.puts, b.starts, b.aborted)
 			}
 			b.mu.Unlock()

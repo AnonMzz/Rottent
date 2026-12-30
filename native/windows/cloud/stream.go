@@ -13,7 +13,10 @@ import (
 	"github.com/anacrolix/torrent/storage"
 )
 
-const maxPiece = 32 << 20
+const (
+	maxPiece    = 32 << 20
+	pieceWindow = 64 << 20
+)
 
 // One forward-only consumer. The torrent engine can write the current window
 // out of order. Never hand a byte to S3 before MarkComplete (hash verified).
@@ -22,6 +25,7 @@ type memory struct {
 	received     atomic.Int64
 	mu           sync.Mutex
 	slots        map[int]*slot
+	spare        []byte
 	floor, width int
 }
 
@@ -43,8 +47,10 @@ func (m *memory) OpenTorrent(_ context.Context, info *metainfo.Info, _ metainfo.
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	// Keep more than one verified piece in flight even with large pieces.
-	m.width = max(2, min(512, (32<<20)/int(info.PieceLength)))
+	// Keep peers busy when an early piece is late. Cap both payload bytes
+	// and scheduling work for torrents with thousands of tiny pieces.
+	m.width = min(1024, pieceWindow/int(info.PieceLength))
+	m.spare = nil
 	m.slots = make(map[int]*slot)
 	m.received.Store(int64(m.floor) * info.PieceLength)
 	return storage.TorrentImpl{
@@ -87,7 +93,14 @@ func (p piece) WriteAt(b []byte, off int64) (int, error) {
 		return 0, io.ErrShortWrite
 	}
 	if s.data == nil {
-		s.data = make([]byte, p.p.Length())
+		// Reuse a consumed piece within this torrent. The spare is part of
+		// the window budget, and no buffer is shared between transfers.
+		if int64(cap(p.m.spare)) >= p.p.Length() {
+			s.data, p.m.spare = p.m.spare[:p.p.Length()], nil
+			clear(s.data)
+		} else {
+			s.data = make([]byte, p.p.Length())
+		}
 	}
 	n := copy(s.data[off:], b)
 	delta := min(int64(n), int64(len(s.data))-s.written)
@@ -205,6 +218,7 @@ func (r *stream) Read(b []byte) (int, error) {
 	consumed := r.offset == len(s.data)
 	if consumed {
 		delete(m.slots, i)
+		m.spare = s.data
 		m.floor++
 		r.offset = 0
 	}
