@@ -31,6 +31,10 @@ impl Removal {
 impl Desk {
     pub fn choose_removal(&mut self, i: usize) {
         if let Some(item) = self.library.items.get(i) {
+            if self.drive.copying(&item.id) {
+                self.message = Some("Annule la copie locale avant de retirer ce transfert.".into());
+                return;
+            }
             self.removal = Some(Removal {
                 id: item.id.clone(),
                 local: false,
@@ -52,38 +56,6 @@ impl Desk {
             .context("Ce transfert a déjà été retiré.")
     }
 
-    fn original_bucket(&self, index: usize) -> Result<&Config> {
-        let t = self.library.items[index]
-            .cloud
-            .as_ref()
-            .context("Ce transfert n’utilise pas S3.")?;
-        let cfg = self
-            .drive
-            .config
-            .as_ref()
-            .filter(|c| c.bucket == t.bucket && c.endpoint == t.endpoint)
-            .context("Relie le bucket d’origine pour supprimer cette copie.")?;
-        ensure!(
-            self.online(),
-            "Connexion requise pour supprimer la copie S3."
-        );
-        ensure!(!self.drive.busy(), "Attends la fin de l’opération S3.");
-        ensure!(
-            !self
-                .library
-                .items
-                .iter()
-                .enumerate()
-                .any(|(i, item)| i != index
-                    && item
-                        .cloud
-                        .as_ref()
-                        .is_some_and(|other| other.prefix == t.prefix)),
-            "Ce dossier S3 est partagé entre plusieurs transferts."
-        );
-        Ok(cfg)
-    }
-
     fn purge_task(&self, index: usize) -> Result<Value> {
         let cfg = self.original_bucket(index)?;
         let item = &self.library.items[index];
@@ -95,7 +67,7 @@ impl Desk {
         if let Some(saved) = &t.resume {
             task["resume"] = json!({"id":saved.id});
         }
-        let mut files = item.removal_files()?;
+        let mut files = item.transfer_files()?;
         // Encrypted keys are numbered. Never send decrypted file names or
         // the AES key to delete these objects, including pre-manifest jobs.
         if t.encrypted {

@@ -45,6 +45,8 @@ pub enum Command {
     VideoRead {
         request: u64,
         offset: u64,
+        #[serde(default)]
+        cache_only: bool,
     },
     CancelCloud {
         request: u64,
@@ -181,6 +183,10 @@ pub struct CloudReply {
     pub cancelled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preloaded: Option<u8>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preload_limited: bool,
     pub offset: u64,
     pub finished: bool,
     pub error: Option<String>,

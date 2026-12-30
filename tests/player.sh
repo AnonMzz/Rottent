@@ -36,3 +36,4 @@ if [[ $(uname) == Darwin ]]; then
   export VLC_PLUGIN_PATH="${VLC_PLUGIN_PATH:-/Applications/VLC.app/Contents/MacOS/plugins}"
 fi
 cargo test --locked player::tests::switch_tracks -- --ignored --nocapture
+cargo test --locked player::previews::tests::preview_is_available_before_first_hover -- --ignored --exact --nocapture

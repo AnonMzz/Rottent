@@ -1,0 +1,43 @@
+name: RottentTV
+options:
+  deploymentTarget:
+    tvOS: "17.0"
+  developmentLanguage: fr
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "3"
+    GENERATE_INFOPLIST_FILE: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+targets:
+  RottentTV:
+    type: application
+    platform: tvOS
+    sources:
+      - Sources
+      - Resources
+      - path: ../target/rottent-tv/TVVLCKit-binary/COPYING.txt
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.rottent.tv
+        ASSETCATALOG_COMPILER_APPICON_NAME: TVBrand
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge.h
+        INFOPLIST_FILE: Info.plist
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+    dependencies:
+      - framework: ../target/rottent-tv/TVVLCKit-binary/TVVLCKit.xcframework
+        embed: true
+        codeSign: true
+schemes:
+  RottentTV:
+    build:
+      targets:
+        RottentTV: all
+    run:
+      config: Debug
+    archive:
+      config: Release

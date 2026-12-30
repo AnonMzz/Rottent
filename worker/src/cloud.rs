@@ -11,7 +11,7 @@ use tokio::{
 };
 
 pub struct Job {
-    pub reads: mpsc::Sender<u64>,
+    pub reads: mpsc::Sender<(u64, bool)>,
     pub download: Option<watch::Sender<u32>>,
 }
 
@@ -45,7 +45,7 @@ pub fn start(request: u64, task: serde_json::Value, rate: u32) -> Job {
 async fn forward(
     request: u64,
     mut task: serde_json::Value,
-    mut reads: mpsc::Receiver<u64>,
+    mut reads: mpsc::Receiver<(u64, bool)>,
     mut changes: Option<watch::Receiver<u32>>,
 ) -> Result<()> {
     let mut child = Process::new("/bin/rottent-cloud")
@@ -78,8 +78,9 @@ async fn forward(
             }
           }
           off=reads.recv(), if input.is_some()=>{
-            if let Some(off) = off {
-                input.as_mut().unwrap().write_all(format!("{off}\n").as_bytes()).await?;
+            if let Some((offset, cache_only)) = off {
+                let read = serde_json::json!({"offset": offset, "cache_only": cache_only});
+                input.as_mut().unwrap().write_all(format!("{read}\n").as_bytes()).await?;
             } else {
                 input.take();
             }

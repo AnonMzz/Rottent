@@ -196,15 +196,20 @@ impl Store {
             .tempdir_in(&self.downloads)?)
     }
 
-    pub fn finish_restore(&self, dir: tempfile::TempDir, key: &str) -> Result<PathBuf> {
+    fn received_file(&self, dir: &tempfile::TempDir) -> Result<(PathBuf, u64)> {
         self.ensure_downloads()?;
         let source = dir.path().join("data");
         ensure!(
-            dir.path().parent() == Some(&self.downloads)
-                && directory(dir.path())?
-                && fs::symlink_metadata(&source)?.is_file(),
-            "Fichier reçu invalide."
+            dir.path().parent() == Some(&self.downloads) && directory(dir.path())?,
+            "Dossier de réception invalide."
         );
+        let metadata = fs::symlink_metadata(&source)?;
+        ensure!(metadata.is_file(), "Fichier reçu invalide.");
+        Ok((source, metadata.len()))
+    }
+
+    pub fn finish_restore(&self, dir: tempfile::TempDir, key: &str) -> Result<PathBuf> {
+        let (source, _) = self.received_file(&dir)?;
         let leaf = key.rsplit('/').next().unwrap_or("");
         let name = if valid_name(leaf) {
             leaf.to_owned()
@@ -218,6 +223,70 @@ impl Store {
         }
         move_dir(dir.path(), &target)?;
         Ok(target.join(name))
+    }
+
+    pub fn valid_copy_path(name: &str) -> bool {
+        // Hidden files are allowed inside a transfer. Empty components,
+        // traversal and platform-reserved names are never valid.
+        name.split('/')
+            .all(|part| valid_name(part.trim_start_matches('.')))
+    }
+
+    pub fn stage_copy_file(&self, dir: &tempfile::TempDir, name: &str) -> Result<u64> {
+        let (source, size) = self.received_file(dir)?;
+        ensure!(
+            Self::valid_copy_path(name),
+            "Chemin S3 incompatible avec le disque."
+        );
+        // Match the native S3 + disk layout: the transfer folder replaces
+        // the torrent root. Keep the engine's next "data" slot separate.
+        let relative = name.split_once('/').map_or(name, |(_, path)| path);
+        let mut target = dir.path().join("files");
+        for part in relative.split('/') {
+            create_dir(&target)?;
+            target.push(part);
+        }
+        move_dir(&source, &target).context(
+            "Impossible de ranger ce fichier. Vérifie son nom et les éventuels doublons.",
+        )?;
+        Ok(size)
+    }
+
+    pub fn finish_copy(
+        &self,
+        library: &mut Library,
+        i: usize,
+        dir: &tempfile::TempDir,
+        files: Vec<String>,
+    ) -> Result<PathBuf> {
+        let item = &mut library.items[i];
+        let staged = dir.path().join("files");
+        ensure!(
+            item.finished
+                && item.location.is_none()
+                && item.moving_to.is_none()
+                && item.cloud.as_ref().is_some_and(|t| !t.local)
+                && dir.path().parent() == Some(&self.downloads)
+                && directory(dir.path())?
+                && directory(&staged)?,
+            "La destination de ce transfert a changé."
+        );
+        let parent = self.root.join(FINISHED);
+        let name = next_name(&parent, &item.name)?;
+        let target = parent.join(&name);
+        move_dir(&staged, &target).context("Impossible de placer la copie dans « Terminés ».")?;
+        item.location = Some(Location::Finished(name));
+        item.destination.clone_from(&library.destination);
+        item.cloud.as_mut().unwrap().local = true;
+        item.files = files;
+        item.videos = None;
+        self.save(library).with_context(|| {
+            format!(
+                "Copie enregistrée dans {}, mais la bibliothèque n’a pas pu être sauvegardée.",
+                target.display()
+            )
+        })?;
+        Ok(target)
     }
 
     pub fn ensure_downloads(&self) -> Result<()> {
@@ -656,7 +725,7 @@ impl Store {
                 );
             }
         }
-        let mut files = item.removal_files()?;
+        let mut files = item.transfer_files()?;
         if files.is_empty()
             && item.finished
             && item.total > 0

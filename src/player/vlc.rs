@@ -5,7 +5,10 @@ use libloading::Library;
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     ptr,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 type Ptr = *mut c_void;
@@ -80,11 +83,12 @@ bindings! {
 struct Input {
     source: SharedSource,
     size: u64,
-    preview: bool,
+    preview: Option<Arc<AtomicBool>>,
     hardware: Mutex<Option<&'static str>>,
     frames: Arc<Mutex<Option<Picture>>>,
 }
 struct Cursor {
+    preview: Option<Arc<AtomicBool>>,
     source: SharedSource,
     pos: u64,
     size: u64,
@@ -97,6 +101,7 @@ unsafe extern "C" fn open(input: Ptr, out: *mut Ptr, size: *mut u64) -> c_int {
         *size = i.size;
         *out = Box::into_raw(Box::new(Cursor {
             source: i.source.clone(),
+            preview: i.preview.clone(),
             pos: 0,
             size: i.size,
         }))
@@ -116,7 +121,11 @@ unsafe extern "C" fn read(p: Ptr, dst: *mut u8, len: usize) -> isize {
     let Ok(mut source) = cursor.source.lock() else {
         return -1;
     };
-    match source.read(cursor.pos, dst) {
+    let cache_only = cursor
+        .preview
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Relaxed));
+    match source.read(cursor.pos, dst, cache_only) {
         Ok(n) => {
             cursor.pos += n as u64;
             n as isize
@@ -218,12 +227,12 @@ unsafe extern "C" fn setup(
             String::from_utf8_lossy(original),
             *w,
             *h,
-            input.preview
+            input.preview.is_some()
         );
         if let Ok(mut mode) = input.hardware.lock() {
             *mode = hardware(original);
         }
-        (*w, *h) = output_size(original, *w, *h, input.preview);
+        (*w, *h) = output_size(original, *w, *h, input.preview.is_some());
         *pitch = *w * 4;
         *lines = (*h).next_multiple_of(32);
         ptr::copy_nonoverlapping(b"BGRA".as_ptr(), chroma.cast(), 4);
@@ -302,7 +311,12 @@ struct Decoder {
     input: Box<Input>,
 }
 impl Decoder {
-    fn start(source: SharedSource, size: u64, format: &str, preview: bool) -> Result<Self> {
+    fn start(
+        source: SharedSource,
+        size: u64,
+        format: &str,
+        preview: Option<Arc<AtomicBool>>,
+    ) -> Result<Self> {
         static API: OnceLock<Option<Api>> = OnceLock::new();
         let api = API
             .get_or_init(|| Api::load().ok())
@@ -330,7 +344,7 @@ impl Decoder {
             c"--prefetch-buffer-size=512",
             c"--prefetch-seek-threshold=65536",
         ];
-        if preview {
+        if input.preview.is_some() {
             args.extend([c"--no-audio", c"--no-spu", c"--no-sout-all"])
         }
         // Let VLC probe the codec, profile and driver, including D3D11VA /
@@ -474,9 +488,9 @@ pub(super) fn play(
     format: String,
     rx: Receiver<Control>,
     out: &SharedOutput,
-    wanted: Arc<Mutex<Option<i64>>>,
+    wanted: Arc<Mutex<Option<Preview>>>,
 ) -> Result<()> {
-    let mut video = Decoder::start(source.clone(), size, &format, false)?;
+    let mut video = Decoder::start(source.clone(), size, &format, None)?;
     let (end, exit) = mpsc::channel::<()>();
     let (art, stream, kind) = (out.clone(), source.clone(), format.clone());
     thread::spawn(move || previews(stream, size, kind, art, wanted, exit));
@@ -494,7 +508,7 @@ pub(super) fn play(
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Ok(control) => {
                 if video.state() == 6 && matches!(control, Control::Pause | Control::Seek(_)) {
-                    video = Decoder::start(source.clone(), size, &format, false)?;
+                    video = Decoder::start(source.clone(), size, &format, None)?;
                     set_volume = true;
                     restore_tracks = true;
                 } else if matches!(control, Control::Pause) {
@@ -576,81 +590,93 @@ pub(super) fn play(
     Ok(())
 }
 
-// Debounce the pointer. The silent cursor is opened lazily, pauses after
-// each frame and skips outdated targets when the pointer moves again.
+// Keep a single silent decoder. An explicit hover can interrupt an automatic
+// seek, but the latter can never trigger a new S3 download.
 fn previews(
     source: SharedSource,
     size: u64,
     format: String,
     out: SharedOutput,
-    wanted: Arc<Mutex<Option<i64>>>,
+    wanted: Arc<Mutex<Option<Preview>>>,
     exit: Receiver<()>,
 ) {
     let mut decoder: Option<Decoder> = None;
+    let cache_only = Arc::new(AtomicBool::new(true));
     let mut target = None;
     let mut since = Instant::now();
     loop {
         if !matches!(
-            exit.recv_timeout(Duration::from_millis(30)),
+            exit.recv_timeout(Duration::from_millis(20)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ) {
             break;
         }
         let next = *wanted.lock().unwrap();
         if target != next {
-            if let Some(d) = &decoder {
-                d.pause(true)
-            }
             target = next;
             since = Instant::now();
-            continue;
         }
-        let Some(ms) = target else {
+        let Some(task) = target else {
             if since.elapsed() > Duration::from_secs(30) {
                 decoder = None
             }
             continue;
         };
-        if since.elapsed() < Duration::from_millis(140) {
+        if !task.cache_only && since.elapsed() < Duration::from_millis(75) {
             continue;
         }
-        if decoder.as_ref().is_none_or(|d: &Decoder| d.state() >= 6) {
-            let Ok(d) = Decoder::start(source.clone(), size, &format, true) else {
+        cache_only.store(task.cache_only, Ordering::Relaxed);
+        if decoder.as_ref().is_none_or(|d| d.state() >= 6) {
+            let Ok(d) = Decoder::start(source.clone(), size, &format, Some(cache_only.clone()))
+            else {
                 return;
             };
             decoder = Some(d);
         }
         let d = decoder.as_ref().unwrap();
-        if d.duration() <= 0 {
-            continue;
-        }
-        d.frame();
-        d.seek(ms);
-        d.pause(false);
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) {
+        let mut picture = None;
+        let mut seek = None;
+        let timeout = Duration::from_secs(if task.cache_only { 2 } else { 5 });
+        while since.elapsed() < timeout {
             if exit
                 .try_recv()
                 .is_err_and(|e| e == mpsc::TryRecvError::Disconnected)
             {
                 return;
             }
-            if *wanted.lock().unwrap() != target {
+            if *wanted.lock().unwrap() != target || d.state() >= 6 {
                 break;
             }
-            if let Some(frame) = d.frame()
-                && (d.time() - ms).abs() < 1000
-                && start.elapsed() > Duration::from_millis(50)
-            {
-                out.lock().unwrap().preview = Some((ms, frame));
-                break;
+            if let Some(start) = seek {
+                if let Some(frame) = d.frame()
+                    && (d.time() - task.ms).abs() < 1000
+                    && Instant::now().duration_since(start) > Duration::from_millis(50)
+                {
+                    picture = Some(frame);
+                    break;
+                }
+            } else if d.duration() > 0 {
+                d.frame();
+                d.seek(task.ms);
+                d.pause(false);
+                seek = Some(Instant::now());
             }
             thread::sleep(Duration::from_millis(15));
         }
+        cache_only.store(true, Ordering::Relaxed);
         d.pause(true);
         let mut request = wanted.lock().unwrap();
         if *request == target {
+            let failed = picture.is_none();
+            out.lock().unwrap().preview = Some((task, picture));
             *request = None;
+            target = None;
+            since = Instant::now();
+            drop(request);
+            if failed {
+                // Stopping libVLC can wait on I/O. Never hold a UI lock here.
+                decoder = None;
+            }
         }
     }
 }

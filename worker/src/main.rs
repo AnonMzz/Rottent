@@ -260,8 +260,8 @@ async fn main() -> Result<()> {
                     Command::Cloud { request, task } => {
                         cloud.insert(request, cloud::start(request, task, download));
                     }
-                    Command::VideoRead {request,offset} => {
-                        if let Some(tx)=cloud.get(&request) && tx.reads.try_send(offset).is_err(){cloud.remove(&request);}
+                    Command::VideoRead {request,offset,cache_only} => {
+                        if let Some(tx)=cloud.get(&request) && tx.reads.try_send((offset,cache_only)).is_err(){cloud.remove(&request);}
                     }
                     Command::CancelCloud { request } => { cloud.remove(&request); }
                     Command::Fetch { request, url, torrent } => {

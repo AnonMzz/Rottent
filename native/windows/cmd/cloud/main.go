@@ -27,12 +27,12 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if cmd.Task.Action == "video" {
-		offsets := make(chan int64, 1)
+		offsets := make(chan cloud.VideoRead, 1)
 		cmd.Task.Reads = offsets
 		go func() {
 			defer cancel()
 			for {
-				var off int64
+				var off cloud.VideoRead
 				if input.Decode(&off) != nil {
 					return
 				}

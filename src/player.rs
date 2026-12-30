@@ -1,8 +1,10 @@
+mod previews;
 mod vlc;
 use crate::protocol::{CloudReply, Command};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use gpui::{App, RenderImage};
+use previews::{Preview, Thumbnails};
 use std::{
     collections::VecDeque,
     sync::{
@@ -44,12 +46,12 @@ fn block_range(pos: u64, size: u64) -> (u64, u64) {
 }
 type Picture = Arc<RenderImage>;
 
-trait Source: Send {
-    fn read(&mut self, pos: u64, dst: &mut [u8]) -> Result<usize>;
+pub(crate) trait Source: Send {
+    fn read(&mut self, pos: u64, dst: &mut [u8], cache_only: bool) -> Result<usize>;
 }
 
 impl Source for std::fs::File {
-    fn read(&mut self, pos: u64, dst: &mut [u8]) -> Result<usize> {
+    fn read(&mut self, pos: u64, dst: &mut [u8], _cache_only: bool) -> Result<usize> {
         use std::io::{Read, Seek, SeekFrom};
         self.seek(SeekFrom::Start(pos))?;
         Ok(Read::read(self, dst)?)
@@ -58,15 +60,32 @@ impl Source for std::fs::File {
 
 // Both decoder cursors share a bounded cache and a single authenticated read
 // at a time. Dropping the player immediately interrupts any waiting decoder.
-struct CloudSource {
+pub(crate) struct CloudSource {
     request: u64,
     commands: Sender<Command>,
     replies: Receiver<CloudReply>,
     cache: VecDeque<(u64, Zeroizing<Vec<u8>>)>,
     size: u64,
 }
+#[cfg(target_os = "macos")]
+impl CloudSource {
+    pub(crate) fn for_tv(
+        request: u64,
+        commands: Sender<Command>,
+        replies: Receiver<CloudReply>,
+        size: u64,
+    ) -> Self {
+        Self {
+            request,
+            commands,
+            replies,
+            cache: VecDeque::new(),
+            size,
+        }
+    }
+}
 impl Source for CloudSource {
-    fn read(&mut self, pos: u64, dst: &mut [u8]) -> Result<usize> {
+    fn read(&mut self, pos: u64, dst: &mut [u8], cache_only: bool) -> Result<usize> {
         if pos >= self.size || dst.is_empty() {
             return Ok(0);
         }
@@ -78,12 +97,17 @@ impl Source for CloudSource {
                 .send(Command::VideoRead {
                     request: self.request,
                     offset: start,
+                    cache_only,
                 })
                 .ok()
                 .context("session")?;
             let reply = self.replies.recv_timeout(Duration::from_secs(40))?;
             ensure!(reply.offset == start);
-            let block = BASE64_STANDARD.decode(reply.video.context("block")?)?;
+            let video = reply.video.context("block")?;
+            if cache_only && video.is_empty() {
+                return Ok(0);
+            }
+            let block = BASE64_STANDARD.decode(video)?;
             ensure!(block.len() as u64 == end - start);
             if self.cache.len() == 8 {
                 self.cache.pop_back();
@@ -146,7 +170,7 @@ struct Status {
 #[derive(Default)]
 struct Output {
     frame: Option<Picture>,
-    preview: Option<(i64, Picture)>,
+    preview: Option<(Preview, Option<Picture>)>,
     status: Option<Status>,
     tracks: Option<Tracks>,
     track_failed: bool,
@@ -156,7 +180,7 @@ pub struct Player {
     remote: Option<(u64, Sender<Command>)>,
     blocks: Option<SyncSender<CloudReply>>,
     controls: Option<Sender<Control>>,
-    wanted: Arc<Mutex<Option<i64>>>,
+    wanted: Arc<Mutex<Option<Preview>>>,
     output: Arc<Mutex<Output>>,
     pub frame: Option<Picture>,
     pub title: String,
@@ -164,6 +188,8 @@ pub struct Player {
     pub hardware: Option<&'static str>,
     pub position: i64,
     pub duration: i64,
+    pub preloaded: Option<u8>,
+    pub preload_limited: bool,
     pub paused: bool,
     pub ended: bool,
     pub volume: i32,
@@ -171,7 +197,7 @@ pub struct Player {
     pub rate: usize,
     pub hover: Option<(f32, i64)>,
     pub dragging: Option<Slider>,
-    pub thumbnails: VecDeque<(i64, Picture)>,
+    thumbnails: Thumbnails,
     pub last_input: Instant,
     pub error: bool,
     pub tracks: Tracks,
@@ -200,6 +226,8 @@ impl Player {
             frame: None,
             position: 0,
             duration: 0,
+            preloaded: None,
+            preload_limited: false,
             paused: false,
             ended: false,
             volume: 85,
@@ -207,7 +235,7 @@ impl Player {
             rate: 0,
             hover: None,
             dragging: None,
-            thumbnails: VecDeque::new(),
+            thumbnails: Thumbnails::default(),
             last_input: Instant::now(),
             error: false,
             tracks: Tracks::default(),
@@ -234,6 +262,15 @@ impl Player {
         Ok(player)
     }
     pub fn event(&mut self, reply: CloudReply) -> Result<()> {
+        // Progress can arrive while a block is queued or playback is paused.
+        // Only actual block replies belong in the decoder's one-slot channel.
+        if let Some(percent) = reply.preloaded {
+            self.preloaded = Some(percent.min(100));
+            self.preload_limited = reply.preload_limited;
+            if self.blocks.is_some() && reply.video.is_none() {
+                return Ok(());
+            }
+        }
         if let Some(tx) = &self.blocks {
             return tx
                 .try_send(reply)
@@ -321,9 +358,17 @@ impl Player {
     pub fn move_cursor(&mut self, hover: Option<(f32, i64)>) {
         self.last_input = Instant::now();
         self.hover = hover;
-        *self.wanted.lock().unwrap() = hover
-            .map(|(_, ms)| ms)
-            .filter(|ms| !self.thumbnails.iter().any(|(t, _)| t == ms));
+        let mut wanted = self.wanted.lock().unwrap();
+        if let Some((_, ms)) = hover
+            && !self.thumbnails.contains(ms)
+        {
+            *wanted = Some(Preview::hover(ms));
+        } else if wanted.is_some_and(|task| !task.cache_only) {
+            *wanted = None;
+        }
+    }
+    pub fn thumbnail(&self, ms: i64) -> Option<Picture> {
+        self.thumbnails.closest(ms, self.duration)
     }
     pub fn show_controls(&self) -> bool {
         self.paused
@@ -352,14 +397,12 @@ impl Player {
             }
             changed = true;
         }
-        if let Some(preview) = out.preview {
-            self.thumbnails.push_front(preview);
-            if self.thumbnails.len() > 32
-                && let Some((_, old)) = self.thumbnails.pop_back()
-            {
-                cx.drop_image(old, None)
-            }
-            changed = true;
+        let available = self
+            .preloaded
+            .unwrap_or(if self.remote.is_none() { 100 } else { 0 });
+        if let Some((task, image)) = out.preview {
+            self.thumbnails.finish(task, image, available, cx);
+            changed |= self.hover.is_some();
         }
         if let Some(s) = out.status {
             self.hardware = s.hardware;
@@ -370,6 +413,16 @@ impl Player {
             self.error = s.error;
             changed = true;
         }
+        if self.frame.is_some() && !self.error {
+            let mut wanted = self.wanted.lock().unwrap();
+            if wanted.is_none() {
+                *wanted = self.thumbnails.schedule(
+                    self.duration,
+                    available,
+                    self.hover.map(|(_, ms)| ms),
+                );
+            }
+        }
         let visible = self.show_controls();
         changed |= visible != self.visible;
         self.visible = visible;
@@ -379,9 +432,7 @@ impl Player {
         if let Some(image) = self.frame.take() {
             cx.drop_image(image, None)
         }
-        for (_, image) in self.thumbnails.drain(..) {
-            cx.drop_image(image, None)
-        }
+        self.thumbnails.clear(cx);
     }
 }
 impl Drop for Player {
@@ -409,7 +460,13 @@ mod tests {
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
                 let mut desk = Desk::new(store, library, window, cx);
-                let mut player = Player::new(None, "Test".into(), "MKV".into(), false);
+                let mut player = Player::new(
+                    Some((7, mpsc::channel().0)),
+                    "Test".into(),
+                    "MKV".into(),
+                    false,
+                );
+                player.preloaded = Some(42);
                 player.controls = Some(controls);
                 player.duration = 60_000;
                 desk.drive.player = Some(player);
@@ -419,6 +476,9 @@ mod tests {
         });
         cx.run_until_parked();
         let bar = cx.debug_bounds("timeline").unwrap();
+        let preload = cx.debug_bounds("video-preload").unwrap();
+        assert!(preload.size.width > px(90.) && preload.right() <= bar.right());
+        assert!(preload.bottom() < bar.top());
         let middle = bar.center();
         let mods = Modifiers::default();
         cx.simulate_mouse_move(middle, None, mods);
@@ -448,6 +508,26 @@ mod tests {
     }
 
     #[test]
+    fn preload_updates_leave_queued_video_blocks_alone() {
+        let (commands, _) = mpsc::channel();
+        let mut p = Player::new(Some((7, commands)), "Test".into(), "MKV".into(), false);
+        let (tx, blocks) = mpsc::sync_channel(1);
+        p.blocks = Some(tx);
+        p.event(CloudReply {
+            video: Some("example".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        for percent in [0, 29, 100] {
+            let reply = serde_json::from_value(serde_json::json!({"preloaded": percent})).unwrap();
+            p.event(reply).unwrap();
+            assert_eq!(p.preloaded, Some(percent));
+        }
+        assert_eq!(blocks.try_recv().unwrap().video.as_deref(), Some("example"));
+        assert!(blocks.try_recv().is_err());
+    }
+
+    #[test]
     fn independent_cursors_share_ranges() {
         let (commands, requests) = mpsc::channel();
         let (tx, replies) = mpsc::channel();
@@ -465,14 +545,14 @@ mod tests {
         })
         .unwrap();
         let mut buf = [0; 2];
-        assert_eq!(source.read(3 * BLOCK + 1, &mut buf).unwrap(), 2);
+        assert_eq!(source.read(3 * BLOCK + 1, &mut buf, false).unwrap(), 2);
         assert_eq!(buf, [8, 7]);
         assert!(
-            matches!(requests.try_recv(),Ok(Command::VideoRead{request:2,offset}) if offset==3*BLOCK)
+            matches!(requests.try_recv(),Ok(Command::VideoRead{request:2,offset, cache_only:false}) if offset==3*BLOCK)
         );
-        assert_eq!(source.read(3 * BLOCK, &mut buf).unwrap(), 2);
+        assert_eq!(source.read(3 * BLOCK, &mut buf, false).unwrap(), 2);
         assert_eq!(buf, [9, 8]);
-        assert_eq!(source.read(3 * BLOCK + 3, &mut buf).unwrap(), 0);
+        assert_eq!(source.read(3 * BLOCK + 3, &mut buf, false).unwrap(), 0);
         assert!(requests.try_recv().is_err());
     }
 
@@ -640,18 +720,34 @@ mod tests {
         }
         controls.send(Control::Pause).unwrap();
         assert!(wait(|s| s.status.as_ref().unwrap().paused));
-        *wanted.lock().unwrap() = Some(17000);
+        // The silent decoder can fill the overview without a mouse event.
+        // Do this on a distant frame to exercise the seek as well as startup.
+        *wanted.lock().unwrap() = Some(Preview {
+            ms: 12_000,
+            cache_only: true,
+        });
+        assert!(
+            wait(|s| s
+                .preview
+                .as_ref()
+                .is_some_and(|(task, image)| task.cache_only
+                    && task.ms == 12_000
+                    && image.is_some())),
+            "background thumbnail missing"
+        );
+        assert!(output.lock().unwrap().status.as_ref().unwrap().paused);
+        *wanted.lock().unwrap() = Some(Preview::hover(17000));
         assert!(wait(|s| s
             .preview
             .as_ref()
-            .is_some_and(|(t, _)| *t == 17000)));
+            .is_some_and(|(t, image)| t.ms == 17000 && image.is_some())));
         assert!(output.lock().unwrap().status.as_ref().unwrap().time < 13000);
         if multi {
             // The test clips have a black lower border. Check the actual
             // pixels from libVLC, including the last two thumbnail rows.
             let snapshot = output.lock().unwrap();
             let (_, preview) = snapshot.preview.as_ref().unwrap();
-            let pixels = preview.as_bytes(0).unwrap();
+            let pixels = preview.as_ref().unwrap().as_bytes(0).unwrap();
             assert!(
                 pixels
                     .rchunks_exact(4)
@@ -661,11 +757,11 @@ mod tests {
             );
         }
         eprintln!("{format} preview at 17s");
-        *wanted.lock().unwrap() = Some(4000);
+        *wanted.lock().unwrap() = Some(Preview::hover(4000));
         assert!(wait(|s| s
             .preview
             .as_ref()
-            .is_some_and(|(t, _)| *t == 4000)));
+            .is_some_and(|(t, image)| t.ms == 4000 && image.is_some())));
         assert!(output.lock().unwrap().status.as_ref().unwrap().paused);
         controls.send(Control::Seek(8000)).unwrap();
         assert!(wait(|s| s

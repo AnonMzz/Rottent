@@ -1,6 +1,8 @@
 mod activity;
 mod limits;
 mod removal;
+#[cfg(target_os = "macos")]
+mod tv;
 mod video;
 pub(crate) use activity::Activity;
 mod cards;
@@ -80,6 +82,38 @@ fn tool(
         .hover(|s| s.bg(rgb(SIDE)))
         .size(px(34.))
         .child(icon(name, 18., SUB))
+        .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+}
+
+fn copy_button(
+    cx: &Context<Desk>,
+    id: impl Into<ElementId>,
+    action: cloud::Action,
+) -> Stateful<Div> {
+    let (label, glyph, hint) = if matches!(action, cloud::Action::Cancel) {
+        ("Annuler", "close", "Annuler la copie locale")
+    } else {
+        let label = if cfg!(windows) {
+            "Copier sur ce PC"
+        } else {
+            "Copier sur ce Mac"
+        };
+        let hint = if matches!(action, cloud::Action::Copy(_)) {
+            "Copier tout le transfert dans « Terminés » et garder les fichiers sur S3"
+        } else {
+            "Copier ce fichier dans « Terminés » et le garder sur S3"
+        };
+        (label, "download", hint)
+    };
+    button(cx, id, Act::Cloud(action))
+        .h(px(34.))
+        .px(px(13.))
+        .gap(px(6.))
+        .rounded_full()
+        .bg(rgb(PALE))
+        .hover(|s| s.bg(rgb(0xdcd4ff)))
+        .child(icon(glyph, 16., DEEP))
+        .child(text(label, 13., DEEP).font_weight(FontWeight::SEMIBOLD))
         .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
 }
 
@@ -455,7 +489,7 @@ impl Desk {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| destination.clone())
         };
-        row()
+        let footer = row()
             .h(px(52.))
             .flex_none()
             .px(px(25.))
@@ -473,7 +507,10 @@ impl Desk {
                     .child(icon("settings-2", 16., DEEP))
                     .child(text("Transferts", 13., DEEP)),
             )
-            .child(div().w(px(1.)).h(px(14.)).bg(rgb(LINE)))
+            .child(div().w(px(1.)).h(px(14.)).bg(rgb(LINE)));
+        #[cfg(target_os = "macos")]
+        let footer = footer.child(self.tv_button(cx));
+        footer
             .child(
                 text(concat!("v", env!("CARGO_PKG_VERSION")), 12., SUB)
                     .ml(px(7.))
@@ -805,6 +842,8 @@ impl Desk {
 
     fn panel(&self, panel: Panel, cx: &Context<Self>) -> Div {
         let (heading, glyph) = match panel {
+            #[cfg(target_os = "macos")]
+            Panel::Tv => ("Partage Apple TV", "tv"),
             Panel::Removal => ("Retirer le torrent ?", "bin"),
             Panel::Transfers => ("Transferts", "settings-2"),
             Panel::Storage => ("Où enregistrer le torrent ?", "download"),
@@ -852,6 +891,8 @@ impl Desk {
                     ),
             );
         match panel {
+            #[cfg(target_os = "macos")]
+            Panel::Tv => card = self.tv_panel(card, cx),
             Panel::Removal => {
                 card = self.removal_panel(card, cx);
             }

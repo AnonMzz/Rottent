@@ -349,6 +349,8 @@ impl Desk {
         let live = item.live.as_ref();
         let videos = item.videos.as_deref().unwrap_or_default();
         let playable = item.finished && !videos.is_empty();
+        let cloud_only = item.finished && item.cloud.as_ref().is_some_and(|t| !t.local);
+        let copying = self.drive.copying(&item.id);
         let queued = self.queued(item);
         let active = item.active() && self.online() && !queued;
         let peers = Peers::new(item);
@@ -440,6 +442,9 @@ impl Desk {
         {
             subtitle.push_str(&format!("  ·  {}", self.drive.label(t)));
         }
+        if copying {
+            subtitle.clone_from(&self.drive.status);
+        }
         let heading = row()
             .gap(px(13.))
             .child(
@@ -512,7 +517,18 @@ impl Desk {
                         }),
                 )
             })
-            .when(!playable && item.total > 0, |d| {
+            .when(cloud_only, |d| {
+                let action = if copying {
+                    cloud::Action::Cancel
+                } else {
+                    cloud::Action::Copy(i)
+                };
+                d.child(
+                    copy_button(cx, ("copy-local", i), action)
+                        .debug_selector(move || format!("copy-local-{i}")),
+                )
+            })
+            .when(!cloud_only && !playable && item.total > 0, |d| {
                 let pct = if item.finished {
                     "100 %".to_string()
                 } else if item.done > 0 && ratio < 0.001 {

@@ -29,8 +29,8 @@ type Config struct {
 type Task struct {
 	Files                                  []string
 	Download                               uint32
-	Limiter                                *rate.Limiter `json:"-"`
-	Reads                                  <-chan int64  `json:"-"`
+	Limiter                                *rate.Limiter    `json:"-"`
+	Reads                                  <-chan VideoRead `json:"-"`
 	Mirror                                 string
 	Volume                                 uint
 	Config                                 Config
@@ -145,7 +145,7 @@ func (q Task) run(ctx context.Context, client *torrent.Client, transport *http.T
 		defer cancel()
 		return c.RemoveObject(ctx, cfg.Bucket, q.Key, minio.RemoveObjectOptions{})
 	case "video":
-		return q.video(ctx, c, send)
+		return q.video(ctx, c, root, send)
 	case "get":
 		return q.restore(ctx, c, root, send, result)
 	case "put":

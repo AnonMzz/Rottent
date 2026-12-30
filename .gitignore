@@ -17,3 +17,7 @@ library.tmp
 *.p12
 *.pfx
 .env.*
+
+/tvOS/Resources/
+/tvOS/RottentTV.xcodeproj/
+apple-tv.json

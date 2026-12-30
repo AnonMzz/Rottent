@@ -6,10 +6,12 @@
   <key>CFBundleExecutable</key><string>Rottent</string>
   <key>CFBundleIconFile</key><string>Moka.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.4.10</string>
-  <key>CFBundleVersion</key><string>29</string>
+  <key>CFBundleShortVersionString</key><string>0.4.11</string>
+  <key>CFBundleVersion</key><string>31</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSDownloadsFolderUsageDescription</key><string>Rottent récupère vos anciens transferts et votre profil VPN lors de la mise à jour.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Rottent range vos transferts en cours et terminés dans Documents/Rotten.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Partager vos vidéos avec votre Apple TV sur ce réseau.</string>
+  <key>NSBonjourServices</key><array><string>_rottent._tcp</string></array>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

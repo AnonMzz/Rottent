@@ -30,16 +30,16 @@ type command struct {
 	Download, Upload uint32
 	NoUpload         bool `json:"no_upload"`
 	Request          uint64
-	Offset           int64
-	URL              string
-	Torrent          bool
-	Op               string
-	ID               string
-	Directory        string
-	Volume           uint
-	Legacy           bool
-	Source           cloud.Source
-	Task             cloud.Task
+	cloud.VideoRead
+	URL       string
+	Torrent   bool
+	Op        string
+	ID        string
+	Directory string
+	Volume    uint
+	Legacy    bool
+	Source    cloud.Source
+	Task      cloud.Task
 }
 
 // Use a single private, pre-allocated folder per job. Legacy multi-file
@@ -269,7 +269,7 @@ func serve(roots []string, in *bufio.Scanner, out *json.Encoder, network session
 		}
 	}()
 	pending := map[uint64]context.CancelFunc{}
-	reads := map[uint64]chan int64{}
+	reads := map[uint64]chan cloud.VideoRead{}
 	defer func() {
 		for _, cancel := range pending {
 			cancel()
@@ -324,7 +324,7 @@ func serve(roots []string, in *bufio.Scanner, out *json.Encoder, network session
 			case "video_read":
 				if ch := reads[c.Request]; ch != nil {
 					select {
-					case ch <- c.Offset:
+					case ch <- c.VideoRead:
 					default:
 						pending[c.Request]()
 					}
@@ -337,7 +337,7 @@ func serve(roots []string, in *bufio.Scanner, out *json.Encoder, network session
 				ctx, cancel := context.WithCancel(context.Background())
 				pending[c.Request] = cancel
 				if c.Task.Action == "video" {
-					ch := make(chan int64, 1)
+					ch := make(chan cloud.VideoRead, 1)
 					reads[c.Request], c.Task.Reads = ch, ch
 				}
 				go func(c command) {

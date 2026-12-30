@@ -745,13 +745,10 @@ impl Desk {
                             .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx)),
                     )
                     .child(text(bytes(obj.size), 13., SUB))
-                    .child(tool(
-                        cx,
-                        ("get", i),
-                        "download",
-                        "Télécharger dans « Terminés »",
-                        Act::Cloud(A::Get(i)),
-                    ))
+                    .child(
+                        copy_button(cx, ("get", i), A::Get(i))
+                            .debug_selector(move || format!("copy-document-{i}")),
+                    )
                     .child(tool(
                         cx,
                         ("delete", i),

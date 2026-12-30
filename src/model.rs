@@ -185,7 +185,7 @@ impl Item {
 
     // Older entries predate the file manifest. Recover it from the torrent
     // itself, never by assuming everything in the directory belongs to us.
-    pub fn removal_files(&self) -> Result<Vec<String>> {
+    pub fn transfer_files(&self) -> Result<Vec<String>> {
         if !self.files.is_empty() {
             return Ok(self.files.clone());
         }

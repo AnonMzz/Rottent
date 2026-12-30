@@ -16,6 +16,8 @@ mod protocol;
 mod rates;
 mod reconnect;
 mod search;
+#[cfg(target_os = "macos")]
+mod tv;
 mod ui;
 mod vpn;
 
@@ -72,6 +74,8 @@ enum Filter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
+    #[cfg(target_os = "macos")]
+    Tv,
     Removal,
     Transfers,
     Storage,
@@ -84,6 +88,8 @@ enum Panel {
 
 #[derive(Clone, Copy)]
 enum Act {
+    #[cfg(target_os = "macos")]
+    Tv(tv::Action),
     ConfirmDirect,
     EnableVpn,
     ApplyLimits,
@@ -137,6 +143,8 @@ struct LoginForm {
 type Connector = dyn FnMut(Arc<Profile>, Credentials, Vec<PathBuf>) -> Engine;
 
 struct Desk {
+    #[cfg(target_os = "macos")]
+    tv: Option<tv::Share>,
     folder: Store,
     library: Library,
     profile: Option<Arc<Profile>>,
@@ -211,17 +219,23 @@ impl Desk {
             let mut delay = 150;
             loop {
                 Timer::after(Duration::from_millis(delay)).await;
-                let Ok(playing) = this.update(cx, |desk, cx| {
+                let Ok(next_delay) = this.update(cx, |desk, cx| {
                     desk.poll(cx);
-                    desk.drive.player.is_some()
+                    #[cfg(target_os = "macos")]
+                    if desk.tv.as_ref().is_some_and(|tv| tv.playing()) {
+                        return 8;
+                    }
+                    if desk.drive.player.is_some() { 16 } else { 150 }
                 }) else {
                     break;
                 };
-                delay = if playing { 16 } else { 150 };
+                delay = next_delay;
             }
         })
         .detach();
         let mut desk = Self {
+            #[cfg(target_os = "macos")]
+            tv: None,
             awaiting: vec![],
             drive: cloud::Drive::new(&folder, window, cx),
             catalog: catalog::Catalog::new(&folder, window, cx),
@@ -490,6 +504,10 @@ impl Desk {
     }
 
     fn shutdown(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.tv = None;
+        }
         self.reconnect = None;
         self.engine.take();
         self.save();
@@ -497,6 +515,10 @@ impl Desk {
 
     fn clear_engine(&mut self) {
         self.interrupt_removal();
+        #[cfg(target_os = "macos")]
+        if let Some(tv) = &mut self.tv {
+            tv.reset_cloud()
+        }
         self.drive.disconnect();
         self.catalog.posters.cancel();
         for job in &mut self.catalog.jobs {
@@ -534,6 +556,10 @@ impl Desk {
     }
 
     fn poll_at(&mut self, now: Instant, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.poll_tv() {
+            cx.notify()
+        }
         self.poll_catalog(cx);
         if self.drive.player.as_mut().is_some_and(|p| p.poll(cx)) {
             cx.notify()
@@ -571,6 +597,19 @@ impl Desk {
         let mut reaction = None;
         let mut redraw = false;
         for event in events {
+            #[cfg(target_os = "macos")]
+            if matches!(&event,Event::Cloud{request,..} if self.tv.as_ref().is_some_and(|t|t.handles(*request)))
+            {
+                if let Event::Cloud { request, reply } = event {
+                    let tv = self.tv.as_mut().unwrap();
+                    let before = tv.playing();
+                    tv.event(request, reply);
+                    if before != tv.playing() {
+                        cx.notify()
+                    }
+                }
+                continue;
+            }
             if let Some(p) = &mut self.drive.player
                 && matches!(&event,Event::Cloud{request,..} if p.request()==Some(*request))
             {
@@ -583,13 +622,13 @@ impl Desk {
                     self.drive.player = None;
                     cx.notify();
                 } else {
-                    let opening = reply.video.is_none();
+                    let update_controls = reply.video.is_none();
                     if let Err(e) = p.event(reply) {
                         p.clear_images(cx);
                         self.drive.player = None;
                         self.message = Some(e.to_string());
                         cx.notify();
-                    } else if opening {
+                    } else if update_controls {
                         cx.notify()
                     }
                 }
@@ -862,6 +901,12 @@ impl Desk {
             return;
         }
         match action {
+            #[cfg(target_os = "macos")]
+            Act::Tv(a) => {
+                if let Err(e) = self.tv_action(a) {
+                    self.message = Some(e.to_string())
+                }
+            }
             Act::Video(_) => (),
             Act::PlayLocal(i, video) => {
                 let Some(item) = self.library.items.get(i) else {

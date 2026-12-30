@@ -301,5 +301,5 @@ fn removal_is_confined_to_the_recorded_files_and_pinned_volume() {
 fn old_torrent_metadata_supplies_the_file_names() {
     let source = b"d4:infod6:lengthi5e4:name8:test.bin12:piece lengthi16384e6:pieces20:12345678901234567890ee";
     let item = Item::from_torrent(source, None).unwrap();
-    assert_eq!(item.removal_files().unwrap(), ["test.bin"]);
+    assert_eq!(item.transfer_files().unwrap(), ["test.bin"]);
 }

@@ -139,8 +139,11 @@ def check_cloud(downloads, send, wait_for, torrent, digest):
             return wait_for(lambda e: e.get("request") == 77)
         opened = frame()
         assert opened.get("total") == len(DATA), opened
+        assert 0 < opened["preloaded"] < 100 and not opened.get("preload_limited"), opened
+        # No decoder request yet. The encrypted object must finish loading on its own.
+        assert frame()["preloaded"] == 100
         for offset in (len(DATA) - 73, 0, 71511):
-            send(dict(op="video_read", request=77, offset=offset))
+            send(dict(op="video_read", request=77, offset=offset, cache_only=offset != 0))
             block = frame()
             assert block["offset"] == offset and base64.b64decode(block["video"]) == DATA[offset:(256<<10) if offset==0 else len(DATA)]
         send(dict(op="cancel_cloud", request=77))
@@ -151,6 +154,7 @@ def check_cloud(downloads, send, wait_for, torrent, digest):
     # fixture rejects writes and can read the resulting test ciphertext.
     def upload(index, parallel=1, **params):
         objects = []
+        video_ranges = []
         barrier = threading.Barrier(parallel, timeout=14)
         paths = {f"/fixture/job-{n}/00000001.rottent-aes" for n in range(parallel)}
 
@@ -174,6 +178,7 @@ def check_cloud(downloads, send, wait_for, torrent, digest):
                 start, end = map(int, self.headers["Range"].removeprefix("bytes=").split("-"))
                 data = objects[0]
                 assert 0 <= start <= end < len(data)
+                video_ranges.append((start, end))
                 if start == 0:
                     assert end + 1 <= (384 << 10)
                 self.send_response(206)
@@ -228,6 +233,7 @@ def check_cloud(downloads, send, wait_for, torrent, digest):
                     source={"Torrent": base64.b64encode(torrent).decode()}, prefix=prefix, **params)
                 if index == 1:
                     check_video(f"https://127.0.0.1:{server.server_port}")
+                    assert video_ranges == [(0, (384 << 10)-1), (384 << 10, len(objects[0])-1)], video_ranges
             finally:
                 server.shutdown()
         body, = objects
@@ -239,7 +245,7 @@ def check_cloud(downloads, send, wait_for, torrent, digest):
     obj, = run("list")["objects"]
     assert obj["key"] == key and obj["size"] > len(DATA) and obj["name"] == "test.bin"
     assert set(downloads.iterdir()) == before
-    print("Direct HTTPS outside VPN verified for encrypted video, seek and cancellation", flush=True)
+    print("Encrypted video preload, cached seeks and cancellation verified outside VPN", flush=True)
     if (downloads/"disk-test").is_dir():
         run("get", key=key, output=".rottent-disk-test", disk_full=True)
         run("put", endpoint="https://127.0.0.1:1", id=digest, mirror="mirror-test", disk_full=True,

@@ -1,7 +1,9 @@
+mod copy;
 pub mod removal;
 use super::*;
 use crate::protocol::{CloudObject, CloudReply, Multipart, Progress};
 use anyhow::{Context as _, Result, ensure};
+use copy::LocalCopy;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -101,7 +103,7 @@ impl Config {
         Ok(())
     }
 
-    fn task(&self, action: &str) -> Value {
+    pub(crate) fn task(&self, action: &str) -> Value {
         // List needs the password to recover authenticated display paths.
         let mut cfg = self.clone();
         cfg.alias.clear();
@@ -128,6 +130,7 @@ pub enum Action {
     Play(usize),
     Covers,
     Get(usize),
+    Copy(usize),
     Delete(usize),
     Cancel,
     Confirm,
@@ -216,7 +219,11 @@ impl Form {
 
 enum Operation {
     List(bool),
-    Get(String, tempfile::TempDir),
+    Get {
+        key: String,
+        dir: tempfile::TempDir,
+        copy: Option<LocalCopy>,
+    },
     Delete(String),
 }
 struct Upload {
@@ -338,7 +345,7 @@ impl Drive {
 }
 
 impl Desk {
-    fn send_cloud(&mut self, task: Value) -> Result<u64> {
+    pub(crate) fn send_cloud(&mut self, task: Value) -> Result<u64> {
         let e = self
             .engine
             .as_ref()
@@ -472,6 +479,35 @@ impl Desk {
         }
     }
 
+    fn original_bucket(&self, index: usize) -> Result<&Config> {
+        let t = self.library.items[index]
+            .cloud
+            .as_ref()
+            .context("Ce transfert n’utilise pas S3.")?;
+        let cfg = self
+            .drive
+            .config
+            .as_ref()
+            .filter(|c| c.bucket == t.bucket && c.endpoint == t.endpoint)
+            .context("Relie le bucket d’origine pour accéder à ce transfert.")?;
+        ensure!(self.online(), "Connexion requise pour accéder à S3.");
+        ensure!(!self.drive.busy(), "Attends la fin de l’opération S3.");
+        ensure!(
+            !self
+                .library
+                .items
+                .iter()
+                .enumerate()
+                .any(|(i, item)| i != index
+                    && item
+                        .cloud
+                        .as_ref()
+                        .is_some_and(|other| other.prefix == t.prefix)),
+            "Ce dossier S3 est partagé entre plusieurs transferts."
+        );
+        Ok(cfg)
+    }
+
     fn manage(&mut self, op: Operation) -> Result<()> {
         ensure!(!self.drive.busy(), "Une opération S3 est déjà en cours.");
         let config = self
@@ -489,7 +525,7 @@ impl Desk {
                 }
                 (task, "")
             }
-            Operation::Get(key, dir) => {
+            Operation::Get { key, dir, .. } => {
                 let mut task = config.task("get");
                 task["key"] = json!(key);
                 task["output"] = json!(dir.path().file_name().unwrap().to_string_lossy());
@@ -504,7 +540,7 @@ impl Desk {
         };
         let request = self.send_cloud(task)?;
         self.drive.confirm = None;
-        self.drive.status = status.into();
+        self.drive.status = op.status(status);
         self.drive.cancelling = false;
         self.drive.pending = Some((request, op));
         Ok(())
@@ -540,7 +576,7 @@ impl Desk {
                 );
             }
             self.drive.form = Some(Form::new(None, window, cx));
-        } else if !self.drive.busy() {
+        } else if !self.drive.busy() || self.drive.local_copy().is_some() {
             self.drive.form = None;
             self.drive.filter = filter;
             self.drive
@@ -549,8 +585,10 @@ impl Desk {
             self.drive.objects.clear();
             self.drive.loaded = false;
             self.drive.more = false;
-            self.drive.status.clear();
-            self.refresh_drive();
+            if !self.drive.busy() {
+                self.drive.status.clear();
+                self.refresh_drive();
+            }
         }
     }
 
@@ -642,6 +680,10 @@ impl Desk {
                 }
                 self.folder.write_private(FILE, &cfg)?;
                 self.drive.cinema.clear(cx);
+                #[cfg(target_os = "macos")]
+                if let Some(tv) = &mut self.tv {
+                    tv.reset_cloud()
+                }
                 self.drive.config = Some(cfg);
                 self.drive.failed_load = false;
                 self.show_drive(String::new(), window, cx);
@@ -683,6 +725,7 @@ impl Desk {
                     .context("Configure d’abord un bucket.")?
                     .task("video");
                 task["key"] = json!(obj.key);
+                task["multi"] = json!(self.folder.multiple_volumes());
                 let request = self.send_cloud(task)?;
                 self.drive.confirm = None;
                 self.focus.focus(window);
@@ -694,6 +737,10 @@ impl Desk {
                 ));
             }
             Action::More => self.manage(Operation::List(true))?,
+            Action::Copy(i) => self.copy_to_disk(i)?,
+            Action::Get(i) if let Some(index) = self.single_file_transfer(i) => {
+                self.copy_to_disk(index)?;
+            }
             Action::Get(i) | Action::Delete(i) => {
                 ensure!(
                     self.online() && !self.drive.busy(),
@@ -708,7 +755,11 @@ impl Desk {
                     .clone();
                 if matches!(a, Action::Get(_)) {
                     let dir = self.folder.restore_dir()?;
-                    self.manage(Operation::Get(key, dir))?;
+                    self.manage(Operation::Get {
+                        key,
+                        dir,
+                        copy: None,
+                    })?;
                 } else {
                     ensure!(
                         !self
@@ -727,6 +778,10 @@ impl Desk {
                 if self.drive.unlink {
                     self.folder.remove_private(FILE)?;
                     self.drive.cinema.clear(cx);
+                    #[cfg(target_os = "macos")]
+                    if let Some(tv) = &mut self.tv {
+                        tv.reset_cloud()
+                    }
                     self.drive = Drive::new(&self.folder, window, cx);
                 } else if let Some(key) = self.drive.confirm.take() {
                     self.manage(Operation::Delete(key))?;
@@ -835,21 +890,27 @@ impl Desk {
             return None;
         }
         if !reply.finished {
+            let (_, op) = self.drive.pending.as_ref().unwrap();
             self.drive.status = format!(
-                "Réception · {} sur {}",
+                "{} · {} sur {}",
+                op.status("Réception"),
                 ui::bytes(reply.done),
                 ui::bytes(reply.total)
             );
             return None;
         }
+        let copying = self.drive.local_copy().is_some();
         let (_, op) = self.drive.pending.take().unwrap();
         self.drive.status.clear();
         // Keep the staging directory alive until the writer has closed it.
         // A late successful delete still needs to update the visible list.
         let cancelled = std::mem::take(&mut self.drive.cancelling);
-        if reply.cancelled
-            || (cancelled && (reply.error.is_some() || !matches!(op, Operation::Delete(_))))
-        {
+        let interrupted = reply.cancelled
+            || (cancelled && (reply.error.is_some() || !matches!(op, Operation::Delete(_))));
+        if copying && !self.drive.loaded && (interrupted || reply.error.is_some()) {
+            self.refresh_drive();
+        }
+        if interrupted {
             return None;
         }
         if let Some(err) = reply.error {
@@ -866,7 +927,25 @@ impl Desk {
                 self.drive.more = reply.more;
                 self.drive.loaded = true;
             }
-            Operation::Get(key, dir) => match self
+            Operation::Get {
+                dir,
+                copy: Some(copy),
+                ..
+            } => {
+                let result = self.receive_copy(copy, dir, reply.name);
+                if !self.drive.loaded {
+                    self.refresh_drive();
+                }
+                if let Err(e) = result {
+                    self.message = Some(Failure::message(&e));
+                    return Some(Mood::Alarm);
+                }
+            }
+            Operation::Get {
+                key,
+                dir,
+                copy: None,
+            } => match self
                 .folder
                 .finish_restore(dir, reply.name.as_deref().unwrap_or(&key))
             {
@@ -1238,6 +1317,7 @@ mod tests {
                 };
                 assert_eq!(task["action"], "video");
                 assert_eq!(task["key"], "Rottent/unique/00000001.rottent-aes");
+                assert_eq!(task["multi"], d.folder.multiple_volumes());
                 assert!(task.get("output").is_none());
                 d.act(Act::Close, w, cx);
                 assert!(matches!(rx.try_recv(),Ok(Command::CancelCloud{request:r}) if r==request));

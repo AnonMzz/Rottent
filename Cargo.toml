@@ -1,6 +1,6 @@
 [package]
 name = "rottent"
-version = "0.4.10"
+version = "0.4.11"
 edition = "2024"
 publish = false
 
@@ -28,6 +28,9 @@ uuid = { version = "1", features = ["v4"] }
 libloading = "0.8.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+httparse = "1"
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSButton", "NSControl", "NSView", "NSWindow"] }

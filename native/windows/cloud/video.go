@@ -14,28 +14,31 @@ import (
 	"github.com/minio/sio"
 )
 
-// Exactly one read in flight per player. Group the decoder's small reads into
-// bounded HTTP requests and pin every range to the version we opened.
+// The decoder requests one block at a time. Both demand and background
+// requests are pinned to the same S3 object version.
 const videoBlock = 1 << 20
 
 // Match the player's first block; leave room for the name and the extra
 // authenticated SIO package needed when the plaintext is not aligned.
 const videoIntro = 256 << 10
 
+type VideoRead struct {
+	Offset    int64
+	CacheOnly bool `json:"cache_only"`
+}
+
 type ranges struct {
+	cacheOnly         bool
 	ctx               context.Context
 	client            *minio.Core
 	bucket, key, etag string
 	size, start       int64
-	data              []byte
+	head, data        []byte
+	cache             *videoCache
 }
 
-func (r *ranges) fetch(off int64) error {
-	window := int64(2 * videoBlock)
-	if off == 0 {
-		window = videoIntro + (128 << 10)
-	}
-	end := min(off+window, r.size) - 1
+func (r *ranges) get(ctx context.Context, off int64, dst []byte) error {
+	end := off + int64(len(dst)) - 1
 	var opt minio.GetObjectOptions
 	if err := opt.SetRange(off, end); err != nil {
 		return err
@@ -43,7 +46,7 @@ func (r *ranges) fetch(off int64) error {
 	if err := opt.SetMatchETag(r.etag); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	body, _, h, err := r.client.GetObject(ctx, r.bucket, r.key, opt)
 	if err != nil {
@@ -53,9 +56,7 @@ func (r *ranges) fetch(off int64) error {
 	if h.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", off, end, r.size) {
 		return errors.New("S3 range mismatch")
 	}
-	r.start = off
-	r.data = r.data[:end-off+1]
-	_, err = io.ReadFull(body, r.data)
+	_, err = io.ReadFull(body, dst)
 	return err
 }
 
@@ -64,12 +65,27 @@ func (r *ranges) ReadAt(p []byte, off int64) (n int, err error) {
 		if off < 0 || off >= r.size {
 			return n, io.EOF
 		}
-		if off < r.start || off >= r.start+int64(len(r.data)) {
-			if err := r.fetch(off); err != nil {
-				return n, err
+		var count int
+		if off < int64(len(r.head)) {
+			count = copy(p[n:], r.head[off:])
+		} else {
+			if off < r.start || off >= r.start+int64(len(r.data)) {
+				start := videoHead + (off-videoHead)/videoPage*videoPage
+				data := r.data[:min(videoPage, r.size-start)]
+				// Don't let a failed read invalidate the contents of a previous
+				// page while keeping its old offset.
+				r.data = r.data[:0]
+				if r.cacheOnly {
+					if !r.cache.cachedPage(start, data) {
+						return n, io.EOF
+					}
+				} else if err := r.cache.page(r.ctx, start, data, false); err != nil {
+					return n, err
+				}
+				r.start, r.data = start, data
 			}
+			count = copy(p[n:], r.data[off-r.start:])
 		}
-		count := copy(p[n:], r.data[off-r.start:])
 		n += count
 		off += int64(count)
 	}
@@ -178,7 +194,7 @@ func videoError(err error) error {
 	return err
 }
 
-func (q Task) video(ctx context.Context, c *minio.Core, send emit) error {
+func (q Task) video(ctx context.Context, c *minio.Core, root string, send emit) error {
 	meta, err := c.StatObject(ctx, q.Config.Bucket, q.Key, minio.StatObjectOptions{})
 	if err != nil {
 		return err
@@ -186,9 +202,16 @@ func (q Task) video(ctx context.Context, c *minio.Core, send emit) error {
 	if meta.Size <= 0 || meta.ETag == "" || q.Reads == nil {
 		return errPath
 	}
-	buffer := make([]byte, 2*videoBlock)
+	// Keep the small initial range in memory. It covers the authenticated
+	// metadata check, so a wrong password never starts the full download.
+	buffer := make([]byte, videoPage)
 	defer clear(buffer)
-	raw := &ranges{ctx: ctx, client: c, bucket: q.Config.Bucket, key: q.Key, etag: meta.ETag, size: meta.Size, data: buffer[:0]}
+	head := make([]byte, min(videoHead, meta.Size))
+	defer clear(head)
+	raw := &ranges{ctx: ctx, client: c, bucket: q.Config.Bucket, key: q.Key, etag: meta.ETag, size: meta.Size, head: head, data: buffer[:0]}
+	if err := raw.get(ctx, 0, head); err != nil {
+		return err
+	}
 	var src io.ReaderAt = raw
 	size := meta.Size
 	if strings.HasSuffix(q.Key, suffix) {
@@ -199,14 +222,36 @@ func (q Task) video(ctx context.Context, c *minio.Core, send emit) error {
 		}
 		defer release()
 	}
-	send(Event{"total": size})
+	cache := newVideoCache(root, meta.Size, raw.get)
+	raw.cache = cache
+	percent, limited := cache.progress()
+	send(Event{"total": size, "preloaded": percent, "preload_limited": limited})
+	if cache.file != nil {
+		bg, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cache.preload(bg)
+		}()
+		defer func() {
+			cancel()
+			<-done
+			cache.file.Close()
+		}()
+	}
 	block := make([]byte, videoBlock)
 	defer clear(block)
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case off, ok := <-q.Reads:
+		case <-cache.changed:
+			if p, l := cache.progress(); p != percent || l != limited {
+				percent, limited = p, l
+				send(Event{"preloaded": percent, "preload_limited": limited})
+			}
+		case read, ok := <-q.Reads:
+			off := read.Offset
 			if !ok || off < 0 || off >= size {
 				return errPath
 			}
@@ -215,7 +260,13 @@ func (q Task) video(ctx context.Context, c *minio.Core, send emit) error {
 				end = min(videoIntro, size)
 			}
 			data := block[:end-off]
+			raw.cacheOnly = read.CacheOnly
 			if _, err := src.ReadAt(data, off); err != nil {
+				if read.CacheOnly {
+					// A preview cache miss must not end the playback task.
+					send(Event{"offset": off, "video": ""})
+					continue
+				}
 				return videoError(err)
 			}
 			send(Event{"offset": off, "video": base64.StdEncoding.EncodeToString(data)})

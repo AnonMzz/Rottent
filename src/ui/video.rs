@@ -229,6 +229,54 @@ impl Desk {
                         .font_weight(FontWeight::BOLD),
                 ),
         );
+        if let Some(percent) = p.preloaded {
+            let limited = p.preload_limited;
+            let (glyph, color, label) = if limited {
+                ("alert", 0xffd49c, "Cache limité")
+            } else if percent == 100 {
+                ("check", 0x9ce8ca, "Préchargé")
+            } else {
+                ("cloud", 0xd5ccff, "Préchargé")
+            };
+            head = head.child(
+                col()
+                    .id("video-preload")
+                    .debug_selector(|| "video-preload".into())
+                    .flex_none()
+                    .gap(px(7.))
+                    .child(
+                        row()
+                            .gap(px(7.))
+                            .child(icon(glyph, 16., color))
+                            .child(text(label, 13., WHITE))
+                            .child(
+                                text(format!("{percent} %"), 13., color)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h(px(3.))
+                            .rounded_full()
+                            .bg(rgba(0xffffff40))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(f32::from(percent) / 100.))
+                                    .rounded_full()
+                                    .bg(rgb(color)),
+                            ),
+                    )
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(if limited {
+                            "Préchargement interrompu. Les passages manquants seront chargés à la demande."
+                        } else {
+                            "Part de la vidéo disponible sans nouvelle requête S3"
+                        })
+                        .build(w, cx)
+                    }),
+            );
+        }
         let bar = div()
             .absolute()
             .left(px(MARGIN))
@@ -412,11 +460,7 @@ impl Desk {
                 });
             frame = frame.child(menu);
         } else if let Some((x, ms)) = p.hover {
-            let picture = p
-                .thumbnails
-                .iter()
-                .find(|(t, _)| *t == ms)
-                .map(|(_, image)| image.clone());
+            let picture = p.thumbnail(ms);
             let left = (x - 100.).clamp(10., width - 210.);
             frame = frame.child(
                 col()
