@@ -32,8 +32,8 @@
       </dict>
     </dict>
   </array>
-  <key>CFBundleShortVersionString</key><string>0.4.12</string>
-  <key>CFBundleVersion</key><string>33</string>
+  <key>CFBundleShortVersionString</key><string>0.4.13</string>
+  <key>CFBundleVersion</key><string>34</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSDownloadsFolderUsageDescription</key><string>Rottent récupère vos anciens transferts et votre profil VPN lors de la mise à jour.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Rottent range vos transferts en cours et terminés dans Documents/Rotten.</string>

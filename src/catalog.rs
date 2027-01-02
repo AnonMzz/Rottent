@@ -400,10 +400,12 @@ mod tests {
         let (store, library) = Store::open(home.path()).unwrap();
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/api", server.local_addr().unwrap());
+        let (received, initial_request) = std::sync::mpsc::channel();
         let index = thread::spawn(move || {
             let (mut first, _) = server.accept().unwrap();
             let line = BufReader::new(&first).lines().next().unwrap().unwrap();
             assert!(line.contains("t=search") && !line.contains("&q="));
+            received.send(()).unwrap();
             let _ = write!(first, "HTTP/1.0 200 OK\r\n\r\n<rss><channel/></rss>");
             drop(first);
             let (mut client, _) = server.accept().unwrap();
@@ -453,6 +455,11 @@ mod tests {
         });
         click(cx, "save-source");
         assert!(cx.debug_bounds("catalog-loading").is_some());
+        // The two HTTP requests run on independent threads. Make sure the
+        // fixture receives the initial feed before submitting the search.
+        initial_request
+            .recv_timeout(Duration::from_secs(8))
+            .unwrap();
         cx.update(|window, cx| {
             let d = desk.read(cx);
             assert!(d.panel.is_none() && d.catalog.sources.len() == 1);

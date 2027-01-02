@@ -174,6 +174,7 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
     func listener(_ listener: VZVirtioSocketListener, shouldAcceptNewConnection connection: VZVirtioSocketConnection,
                   from socketDevice: VZVirtioSocketDevice) -> Bool {
         let channel = connection.destinationPort
+        let uploads = self.uploads
         if channel == 4102 {
             guard streams.count < uploads.streamBudget else { return false }
         } else {
@@ -193,7 +194,6 @@ final class Session: NSObject, VZVirtualMachineDelegate, VZVirtioSocketListenerD
             return true
         }
         connections[channel] = connection
-        let uploads = self.uploads
         if channel == 4100 {
             DispatchQueue.global().async {
                 uploads.control(from: STDIN_FILENO, to: fd, fromUI: true)
