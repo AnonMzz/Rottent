@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import subprocess as sp
 import sys
 import tempfile
@@ -45,6 +46,9 @@ def check(archive):
             else:
                 sp.run(["ditto", "-x", "-k", archive, home], check=True)
                 exe = home / "Rottent.app/Contents/MacOS/Rottent"
+                info = plistlib.loads((exe.parents[1] / "Info.plist").read_bytes())
+                assert any("org.bittorrent.torrent" in doc["LSItemContentTypes"]
+                           for doc in info["CFBundleDocumentTypes"])
         store = home / ("AppData/Local/Rottent" if windows else "Library/Application Support/Rottent")
         store.mkdir(parents=True)
         package = home / f"Rottent-999.999.999-{platform}.zip"
@@ -59,7 +63,9 @@ def check(archive):
         library.write_text(json.dumps(dict(items=[item], legacy_checked=True, updates=prefs)), encoding="utf-8")
         env = {**os.environ, "HOME": str(home), "CFFIXED_USER_HOME": str(home),
                "USERPROFILE": str(home), "LOCALAPPDATA": str(home / "AppData/Local")}
-        with sp.Popen([exe], cwd=home, env=env) as app:
+        torrent = home / "Démo 1.TORRENT"
+        torrent.write_bytes(b"d4:infod6:lengthi1e4:name8:demo.bin12:piece lengthi16384e6:pieces20:12345678901234567890ee")
+        with sp.Popen([exe, torrent], cwd=home, env=env) as app:
             try:
                 for _ in range(80):
                     if (store / "lock").exists() or app.poll() is not None:
@@ -72,12 +78,13 @@ def check(archive):
                 if app.poll() is None:
                     app.kill()
         saved = json.loads(library.read_bytes())
-        assert "updates" not in saved and len(saved["items"]) == 1
-        transfer = saved["items"][0]
+        assert "updates" not in saved and len(saved["items"]) == 2
+        imported, transfer = saved["items"]
+        assert imported["name"] == "demo.bin" and "Torrent" in imported["source"]
         assert transfer["id"] == key and transfer["done"] == 123 and transfer["paused"]
         assert package.read_bytes() == payload
         assert not (store / "update-result.json").exists() and not list(store.glob("update-agent*"))
-        print("Portable package verified, previous transfer preserved, pending installation ignored")
+        print("Portable package verified, torrent imported, previous transfer preserved, pending installation ignored")
 
 
 if __name__ == "__main__":

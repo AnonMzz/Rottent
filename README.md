@@ -28,6 +28,8 @@ Quitte Rottent avant d’installer la nouvelle version. Si une ancienne version 
 3. Utilise **Trouver des torrents** (⌘K), ajoute un lien magnet avec ⌘N ou ouvre un fichier `.torrent` avec ⌘O. Tu peux aussi les ajouter hors connexion. Les transferts en attente démarrent lorsque la session choisie est prête.
 4. Clique sur le dossier en bas à droite pour ouvrir la destination actuelle ou sur **Modifier** pour la changer. Le dossier d’une carte ouvre les fichiers de ce torrent. Clique sur la corbeille pour choisir les copies à supprimer.
 
+Sur Mac, double-clique sur un fichier `.torrent` dans le Finder pour l’ajouter à Rottent, même si l’app est déjà ouverte. Si une autre app se lance, sélectionne un fichier `.torrent`, fais ⌘I, puis choisis **Ouvrir avec → Rottent → Tout modifier…**.
+
 ⌘F filtre la bibliothèque. Le client peut envoyer des morceaux pendant la réception et arrête le partage une fois le torrent terminé. Le moteur attend un identifiant BitTorrent v1 pour les magnets.
 
 Sur Mac, utilise le menu **Fenêtre** pour réduire l’application (⌘M) ou basculer en plein écran (⌃⌘F). ⌘W et ⌘Q quittent Rottent. Sous Windows, les commandes de fenêtre restent en haut à droite.

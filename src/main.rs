@@ -4,6 +4,7 @@ mod catalog;
 mod cinema;
 mod cloud;
 mod countries;
+mod documents;
 mod engine;
 mod limits;
 mod model;
@@ -1334,7 +1335,9 @@ fn main() -> anyhow::Result<()> {
         store.load_profile(&mut library)?;
         return Ok(());
     }
-    Application::new().with_assets(Art).run(move |cx| {
+    let app = Application::new().with_assets(Art);
+    let documents = documents::listen(&app);
+    app.run(move |cx| {
         #[cfg(target_os = "macos")]
         set_dock_icon();
         gpui_component::init(cx);
@@ -1409,6 +1412,7 @@ fn main() -> anyhow::Result<()> {
                 #[cfg(target_os = "macos")]
                 hide_window_buttons(window);
                 let desk = cx.new(|cx| Desk::new(store, library, window, cx));
+                documents::import(documents, desk.clone(), window, cx);
                 // Keep the entity alive until quit even when the last window
                 // has already been released (Windows close button).
                 let closing = desk.clone();

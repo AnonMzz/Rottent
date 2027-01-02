@@ -1,6 +1,6 @@
 [package]
 name = "rottent"
-version = "0.4.11"
+version = "0.4.12"
 edition = "2024"
 publish = false
 
@@ -19,7 +19,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 regex = "1"
 roxmltree = "0.20"
 reqwest = { package = "zed-reqwest", version = "=0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
-tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 zeroize = { version = "1", features = ["serde"] }
 libc = "0.2"
 sha2 = "0.10"
